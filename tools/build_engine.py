@@ -70,7 +70,12 @@ def main():
     if a.ninja:
         cmd.append("-DCMAKE_MAKE_PROGRAM=" + str(a.ninja.resolve()))
     if apple:
-        cmd += ["-DCMAKE_OSX_ARCHITECTURES=" + ("x86_64" if a.target == "macos-x86_64" else "arm64"), "-DGGML_ACCELERATE=OFF"]
+        cmd += [
+            "-DCMAKE_OSX_ARCHITECTURES=" + ("x86_64" if a.target == "macos-x86_64" else "arm64"),
+            "-DGGML_METAL=OFF",
+            "-DGGML_BLAS=OFF",
+            "-DGGML_ACCELERATE=OFF",
+        ]
         if a.target.startswith("ios"):
             cmd += [
                 "-DCMAKE_SYSTEM_NAME=iOS",

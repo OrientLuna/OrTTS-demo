@@ -15,27 +15,33 @@ fn runtime_reports_incremental_capabilities() {
         2,
         "Expected ORTTS_AUDIOCPP_PER_REQUEST_SPEAKER=1 (v1.2)"
     );
-    let caps = speech::runtime_capabilities();
-    assert_eq!(caps.abi_version, 1);
-    assert_eq!(caps.engine_feature_version, 2);
-    let own = caps
-        .tts
-        .iter()
-        .find(|t| t.family == "ortts_qwen3_lfm")
-        .expect("ortts_qwen3_lfm entry present");
-    assert!(own.per_request_speaker);
-    assert!(!own.speed_control);
-    let sense = caps
-        .asr
-        .iter()
-        .find(|a| a.family == "sense_asr")
-        .expect("sense_asr entry present");
-    assert!(sense.streaming);
-    assert!(!sense.true_streaming);
-    assert_eq!(sense.streaming_kind, "segmented-energy");
-    let stream_fams = speech::streaming_asr_families();
-    assert!(stream_fams.iter().any(|f| f == "sense_asr"));
-    assert!(stream_fams.iter().any(|f| f == "moonshine_asr"));
+    if speech::abi_version() > 0 {
+        let caps = speech::runtime_capabilities();
+        assert_eq!(caps.abi_version, 1);
+        assert_eq!(caps.engine_feature_version, 2);
+        let own = caps
+            .tts
+            .iter()
+            .find(|t| t.family == "ortts_qwen3_lfm")
+            .expect("ortts_qwen3_lfm entry present");
+        assert!(own.per_request_speaker);
+        assert!(!own.speed_control);
+        let sense = caps
+            .asr
+            .iter()
+            .find(|a| a.family == "sense_asr")
+            .expect("sense_asr entry present");
+        assert!(sense.streaming);
+        assert!(!sense.true_streaming);
+        assert_eq!(sense.streaming_kind, "segmented-energy");
+        let stream_fams = speech::streaming_asr_families();
+        assert!(stream_fams.iter().any(|f| f == "sense_asr"));
+        assert!(stream_fams.iter().any(|f| f == "moonshine_asr"));
+    } else {
+        assert!(!speech::available());
+        assert!(!speech::streaming::available());
+        assert_eq!(speech::catalog(), "{}");
+    }
 }
 
 #[test]

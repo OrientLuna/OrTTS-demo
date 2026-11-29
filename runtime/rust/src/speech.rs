@@ -144,116 +144,80 @@ type AsrResetFn = unsafe extern "C" fn(*mut c_void) -> i32;
 type TranscriptStrFn = unsafe extern "C" fn(*const c_void) -> *const c_char;
 type TranscriptMsFn = unsafe extern "C" fn(*const c_void) -> f64;
 
-extern "C" {
-    fn ortts_speech_abi_version() -> u32;
-    fn ortts_speech_catalog_json() -> *const c_char;
-    fn ortts_tts_create(c: *const RawConfig, out: *mut *mut c_void) -> i32;
-    fn ortts_tts_synthesize(
-        e: *mut c_void,
-        r: *const RawRequest,
-        cb: Callback,
-        user: *mut c_void,
-        out: *mut *mut c_void,
-    ) -> i32;
-    fn ortts_tts_free(e: *mut c_void);
-    fn ortts_speech_audio_samples(a: *const c_void) -> *const f32;
-    fn ortts_speech_audio_frames(a: *const c_void) -> usize;
-    fn ortts_speech_audio_sample_rate(a: *const c_void) -> i32;
-    fn ortts_speech_audio_channels(a: *const c_void) -> i32;
-    fn ortts_speech_audio_metrics(a: *const c_void, m: *mut Metrics) -> i32;
-    fn ortts_speech_audio_free(a: *mut c_void);
-    fn ortts_asr_create(c: *const RawConfig, out: *mut *mut c_void) -> i32;
-    fn ortts_asr_run(
-        e: *mut c_void,
-        p: *const f32,
-        n: usize,
-        lang: *const c_char,
-        out: *mut *mut c_void,
-    ) -> i32;
-    fn ortts_asr_accept(e: *mut c_void, p: *const f32, n: usize) -> i32;
-    fn ortts_asr_finish(e: *mut c_void, lang: *const c_char, out: *mut *mut c_void) -> i32;
-    fn ortts_asr_reset(e: *mut c_void) -> i32;
-    fn ortts_asr_free(e: *mut c_void);
-    fn ortts_transcript_text(t: *const c_void) -> *const c_char;
-    fn ortts_transcript_language(t: *const c_void) -> *const c_char;
-    fn ortts_transcript_api_ms(t: *const c_void) -> f64;
-    fn ortts_transcript_free(t: *mut c_void);
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct SpeechApi {
-    pub(crate) speech_abi_version: AbiVersionFn,
-    pub(crate) speech_catalog_json: CatalogJsonFn,
+    pub(crate) speech_abi_version: Option<AbiVersionFn>,
+    pub(crate) speech_catalog_json: Option<CatalogJsonFn>,
     pub(crate) last_error: LastErrorFn,
-    pub(crate) tts_create: TtsCreateFn,
+    pub(crate) tts_create: Option<TtsCreateFn>,
     pub(crate) tts_create_cancellable: Option<TtsCreateCancellableFn>,
-    pub(crate) tts_synthesize: TtsSynthesizeFn,
+    pub(crate) tts_synthesize: Option<TtsSynthesizeFn>,
     pub(crate) tts_synthesize_cancellable: Option<TtsSynthesizeCancellableFn>,
     pub(crate) tts_synthesize_ex: Option<TtsSynthesizeExFn>,
     pub(crate) tts_cancel: Option<HandleVoidFn>,
-    pub(crate) tts_free: HandleVoidFn,
-    pub(crate) speech_audio_samples: AudioSamplesFn,
-    pub(crate) speech_audio_frames: AudioFramesFn,
-    pub(crate) speech_audio_sample_rate: AudioIntFn,
-    pub(crate) speech_audio_channels: AudioIntFn,
-    pub(crate) speech_audio_metrics: AudioMetricsFn,
-    pub(crate) speech_audio_free: HandleVoidFn,
-    pub(crate) asr_create: AsrCreateFn,
+    pub(crate) tts_free: Option<HandleVoidFn>,
+    pub(crate) speech_audio_samples: Option<AudioSamplesFn>,
+    pub(crate) speech_audio_frames: Option<AudioFramesFn>,
+    pub(crate) speech_audio_sample_rate: Option<AudioIntFn>,
+    pub(crate) speech_audio_channels: Option<AudioIntFn>,
+    pub(crate) speech_audio_metrics: Option<AudioMetricsFn>,
+    pub(crate) speech_audio_free: Option<HandleVoidFn>,
+    pub(crate) asr_create: Option<AsrCreateFn>,
     pub(crate) asr_create_cancellable: Option<AsrCreateCancellableFn>,
-    pub(crate) asr_run: AsrRunFn,
+    pub(crate) asr_run: Option<AsrRunFn>,
     pub(crate) asr_run_cancellable: Option<AsrRunCancellableFn>,
     pub(crate) asr_run_ex: Option<AsrRunExFn>,
-    pub(crate) asr_accept: AsrAcceptFn,
-    pub(crate) asr_finish: AsrFinishFn,
+    pub(crate) asr_accept: Option<AsrAcceptFn>,
+    pub(crate) asr_finish: Option<AsrFinishFn>,
     pub(crate) asr_finish_cancellable: Option<AsrFinishCancellableFn>,
     pub(crate) asr_finish_ex: Option<AsrFinishExFn>,
-    pub(crate) asr_reset: AsrResetFn,
+    pub(crate) asr_reset: Option<AsrResetFn>,
     pub(crate) asr_cancel: Option<HandleVoidFn>,
-    pub(crate) asr_free: HandleVoidFn,
-    pub(crate) transcript_text: TranscriptStrFn,
-    pub(crate) transcript_language: TranscriptStrFn,
-    pub(crate) transcript_api_ms: TranscriptMsFn,
-    pub(crate) transcript_free: HandleVoidFn,
+    pub(crate) asr_free: Option<HandleVoidFn>,
+    pub(crate) transcript_text: Option<TranscriptStrFn>,
+    pub(crate) transcript_language: Option<TranscriptStrFn>,
+    pub(crate) transcript_api_ms: Option<TranscriptMsFn>,
+    pub(crate) transcript_free: Option<HandleVoidFn>,
     pub(crate) parallel_version: Option<AbiVersionFn>,
     pub(crate) cooperative_version: Option<AbiVersionFn>,
     pub(crate) cancel_api: cancellation::Api,
 }
 
 impl SpeechApi {
-    fn linked_base(cancel_api: cancellation::Api) -> Self {
+    fn empty(cancel_api: cancellation::Api) -> Self {
         Self {
-            speech_abi_version: ortts_speech_abi_version,
-            speech_catalog_json: ortts_speech_catalog_json,
+            speech_abi_version: None,
+            speech_catalog_json: None,
             last_error: crate::ortts_last_error,
-            tts_create: ortts_tts_create,
+            tts_create: None,
             tts_create_cancellable: None,
-            tts_synthesize: ortts_tts_synthesize,
+            tts_synthesize: None,
             tts_synthesize_cancellable: None,
             tts_synthesize_ex: None,
             tts_cancel: None,
-            tts_free: ortts_tts_free,
-            speech_audio_samples: ortts_speech_audio_samples,
-            speech_audio_frames: ortts_speech_audio_frames,
-            speech_audio_sample_rate: ortts_speech_audio_sample_rate,
-            speech_audio_channels: ortts_speech_audio_channels,
-            speech_audio_metrics: ortts_speech_audio_metrics,
-            speech_audio_free: ortts_speech_audio_free,
-            asr_create: ortts_asr_create,
+            tts_free: None,
+            speech_audio_samples: None,
+            speech_audio_frames: None,
+            speech_audio_sample_rate: None,
+            speech_audio_channels: None,
+            speech_audio_metrics: None,
+            speech_audio_free: None,
+            asr_create: None,
             asr_create_cancellable: None,
-            asr_run: ortts_asr_run,
+            asr_run: None,
             asr_run_cancellable: None,
             asr_run_ex: None,
-            asr_accept: ortts_asr_accept,
-            asr_finish: ortts_asr_finish,
+            asr_accept: None,
+            asr_finish: None,
             asr_finish_cancellable: None,
             asr_finish_ex: None,
-            asr_reset: ortts_asr_reset,
+            asr_reset: None,
             asr_cancel: None,
-            asr_free: ortts_asr_free,
-            transcript_text: ortts_transcript_text,
-            transcript_language: ortts_transcript_language,
-            transcript_api_ms: ortts_transcript_api_ms,
-            transcript_free: ortts_transcript_free,
+            asr_free: None,
+            transcript_text: None,
+            transcript_language: None,
+            transcript_api_ms: None,
+            transcript_free: None,
             parallel_version: None,
             cooperative_version: None,
             cancel_api,
@@ -262,11 +226,42 @@ impl SpeechApi {
 
     fn discover() -> Self {
         let cancel_api = cancellation::api();
-        let mut api = Self::linked_base(cancel_api);
+        let mut api = Self::empty(cancel_api);
         let Some(image) = NativeImage::open_linked() else {
             return api;
         };
         unsafe {
+            api.speech_abi_version =
+                resolve_symbol!(image, "ortts_speech_abi_version", AbiVersionFn);
+            api.speech_catalog_json =
+                resolve_symbol!(image, "ortts_speech_catalog_json", CatalogJsonFn);
+            api.tts_create = resolve_symbol!(image, "ortts_tts_create", TtsCreateFn);
+            api.tts_synthesize = resolve_symbol!(image, "ortts_tts_synthesize", TtsSynthesizeFn);
+            api.tts_free = resolve_symbol!(image, "ortts_tts_free", HandleVoidFn);
+            api.speech_audio_samples =
+                resolve_symbol!(image, "ortts_speech_audio_samples", AudioSamplesFn);
+            api.speech_audio_frames =
+                resolve_symbol!(image, "ortts_speech_audio_frames", AudioFramesFn);
+            api.speech_audio_sample_rate =
+                resolve_symbol!(image, "ortts_speech_audio_sample_rate", AudioIntFn);
+            api.speech_audio_channels =
+                resolve_symbol!(image, "ortts_speech_audio_channels", AudioIntFn);
+            api.speech_audio_metrics =
+                resolve_symbol!(image, "ortts_speech_audio_metrics", AudioMetricsFn);
+            api.speech_audio_free =
+                resolve_symbol!(image, "ortts_speech_audio_free", HandleVoidFn);
+            api.asr_create = resolve_symbol!(image, "ortts_asr_create", AsrCreateFn);
+            api.asr_run = resolve_symbol!(image, "ortts_asr_run", AsrRunFn);
+            api.asr_accept = resolve_symbol!(image, "ortts_asr_accept", AsrAcceptFn);
+            api.asr_finish = resolve_symbol!(image, "ortts_asr_finish", AsrFinishFn);
+            api.asr_reset = resolve_symbol!(image, "ortts_asr_reset", AsrResetFn);
+            api.asr_free = resolve_symbol!(image, "ortts_asr_free", HandleVoidFn);
+            api.transcript_text = resolve_symbol!(image, "ortts_transcript_text", TranscriptStrFn);
+            api.transcript_language =
+                resolve_symbol!(image, "ortts_transcript_language", TranscriptStrFn);
+            api.transcript_api_ms =
+                resolve_symbol!(image, "ortts_transcript_api_ms", TranscriptMsFn);
+            api.transcript_free = resolve_symbol!(image, "ortts_transcript_free", HandleVoidFn);
             api.parallel_version =
                 resolve_symbol!(image, "ortts_parallel_inference_version", AbiVersionFn);
             api.cooperative_version = resolve_symbol!(
@@ -308,8 +303,39 @@ impl SpeechApi {
         api
     }
 
+    pub(crate) fn abi_version(self) -> u32 {
+        self.speech_abi_version.map_or(0, |f| unsafe { f() })
+    }
+
     pub(crate) fn available(self) -> bool {
-        unsafe { (self.speech_abi_version)() == 1 }
+        self.abi_version() == 1
+    }
+
+    pub(crate) fn has_tts(self) -> bool {
+        self.available()
+            && self.tts_create.is_some()
+            && self.tts_synthesize.is_some()
+            && self.tts_free.is_some()
+            && self.speech_audio_samples.is_some()
+            && self.speech_audio_frames.is_some()
+            && self.speech_audio_sample_rate.is_some()
+            && self.speech_audio_channels.is_some()
+            && self.speech_audio_metrics.is_some()
+            && self.speech_audio_free.is_some()
+    }
+
+    pub(crate) fn has_asr(self) -> bool {
+        self.available()
+            && self.asr_create.is_some()
+            && self.asr_run.is_some()
+            && self.asr_accept.is_some()
+            && self.asr_finish.is_some()
+            && self.asr_reset.is_some()
+            && self.asr_free.is_some()
+            && self.transcript_text.is_some()
+            && self.transcript_language.is_some()
+            && self.transcript_api_ms.is_some()
+            && self.transcript_free.is_some()
     }
 
     pub(crate) fn parallel_inference_version(self) -> u32 {
@@ -378,12 +404,18 @@ fn pairs(v: &[(&str, &str)]) -> Result<OptionPairs, String> {
 fn pairs_err(v: &[(&str, &str)]) -> Result<OptionPairs, Error> {
     pairs(v).map_err(Error::InvalidInput)
 }
+pub fn abi_version() -> u32 {
+    speech_api().abi_version()
+}
 pub fn available() -> bool {
     speech_api().available()
 }
 pub fn catalog() -> String {
+    let Some(catalog_fn) = speech_api().speech_catalog_json else {
+        return "{}".into();
+    };
     unsafe {
-        let ptr = (speech_api().speech_catalog_json)();
+        let ptr = catalog_fn();
         if ptr.is_null() {
             "{}".into()
         } else {
@@ -838,9 +870,12 @@ impl Tts {
         if operation.is_some_and(Operation::requested) {
             return Err(Error::Cancelled);
         }
-        if !api.available() {
+        if !api.has_tts() {
             return Err(Error::UnsupportedAbi);
         }
+        let Some(tts_create) = api.tts_create else {
+            return Err(Error::UnsupportedAbi);
+        };
         let prepared = c.prepare()?;
         if operation.is_some_and(Operation::requested) {
             return Err(Error::Cancelled);
@@ -850,12 +885,14 @@ impl Tts {
             if let (Some(op), Some(create)) = (operation, api.tts_create_cancellable) {
                 create(&prepared.raw, op.token(), &mut out)
             } else {
-                (api.tts_create)(&prepared.raw, &mut out)
+                tts_create(&prepared.raw, &mut out)
             }
         };
         if let Err(err) = check_with(status, api.last_error) {
             if !out.is_null() {
-                unsafe { (api.tts_free)(out) };
+                if let Some(tts_free) = api.tts_free {
+                    unsafe { tts_free(out) };
+                }
             }
             return Err(err);
         }
@@ -866,7 +903,9 @@ impl Tts {
             });
         }
         if operation.is_some_and(Operation::requested) {
-            unsafe { (api.tts_free)(out) };
+            if let Some(tts_free) = api.tts_free {
+                unsafe { tts_free(out) };
+            }
             return Err(Error::Cancelled);
         }
         Ok(Self {
@@ -1096,6 +1135,27 @@ impl Tts {
         } else {
             &req
         };
+        let Some(tts_synthesize) = self.api.tts_synthesize else {
+            return Err(pre_err(Error::UnsupportedAbi));
+        };
+        let Some(audio_free) = self.api.speech_audio_free else {
+            return Err(pre_err(Error::UnsupportedAbi));
+        };
+        let Some(audio_frames) = self.api.speech_audio_frames else {
+            return Err(pre_err(Error::UnsupportedAbi));
+        };
+        let Some(audio_channels) = self.api.speech_audio_channels else {
+            return Err(pre_err(Error::UnsupportedAbi));
+        };
+        let Some(audio_sample_rate) = self.api.speech_audio_sample_rate else {
+            return Err(pre_err(Error::UnsupportedAbi));
+        };
+        let Some(audio_samples) = self.api.speech_audio_samples else {
+            return Err(pre_err(Error::UnsupportedAbi));
+        };
+        let Some(audio_metrics) = self.api.speech_audio_metrics else {
+            return Err(pre_err(Error::UnsupportedAbi));
+        };
         let mut out = ptr::null_mut();
         let status = unsafe {
             if let Some(synth_ex) = self.api.tts_synthesize_ex {
@@ -1105,7 +1165,7 @@ impl Tts {
             {
                 synth_cancellable(self.raw, req_ptr, token, cb, user, &mut out)
             } else {
-                (self.api.tts_synthesize)(self.raw, req_ptr, cb, user, &mut out)
+                tts_synthesize(self.raw, req_ptr, cb, user, &mut out)
             }
         };
         struct Owned {
@@ -1121,7 +1181,7 @@ impl Tts {
         }
         let a = Owned {
             ptr: out,
-            free: self.api.speech_audio_free,
+            free: audio_free,
         };
         let ffi_err = |error| TtsRunError {
             error,
@@ -1134,10 +1194,10 @@ impl Tts {
         }
         let (frames, ch, rate, p) = unsafe {
             (
-                (self.api.speech_audio_frames)(a.ptr),
-                (self.api.speech_audio_channels)(a.ptr),
-                (self.api.speech_audio_sample_rate)(a.ptr),
-                (self.api.speech_audio_samples)(a.ptr),
+                audio_frames(a.ptr),
+                audio_channels(a.ptr),
+                audio_sample_rate(a.ptr),
+                audio_samples(a.ptr),
             )
         };
         if !(1..=2).contains(&ch) || p.is_null() || frames == 0 || rate <= 0 {
@@ -1149,7 +1209,7 @@ impl Tts {
             .ok_or_else(|| ffi_err(Error::InvalidAudio))?;
         let mut metrics = Metrics::default();
         check_with(
-            unsafe { (self.api.speech_audio_metrics)(a.ptr, &mut metrics) },
+            unsafe { audio_metrics(a.ptr, &mut metrics) },
             self.api.last_error,
         )
         .map_err(ffi_err)?;
@@ -1170,7 +1230,9 @@ impl Tts {
 }
 impl Drop for Tts {
     fn drop(&mut self) {
-        unsafe { (self.api.tts_free)(self.raw) }
+        if let Some(tts_free) = self.api.tts_free {
+            unsafe { tts_free(self.raw) }
+        }
     }
 }
 pub struct Transcript {
@@ -1179,6 +1241,18 @@ pub struct Transcript {
     pub api_ms: f64,
 }
 fn transcript_with(api: &SpeechApi, p: *mut c_void) -> Result<Transcript, Error> {
+    let Some(transcript_text) = api.transcript_text else {
+        return Err(Error::UnsupportedAbi);
+    };
+    let Some(transcript_language) = api.transcript_language else {
+        return Err(Error::UnsupportedAbi);
+    };
+    let Some(transcript_api_ms) = api.transcript_api_ms else {
+        return Err(Error::UnsupportedAbi);
+    };
+    let Some(transcript_free) = api.transcript_free else {
+        return Err(Error::UnsupportedAbi);
+    };
     if p.is_null() {
         return Err(Error::Native {
             status: 2,
@@ -1186,8 +1260,8 @@ fn transcript_with(api: &SpeechApi, p: *mut c_void) -> Result<Transcript, Error>
         });
     }
     unsafe {
-        let text_ptr = (api.transcript_text)(p);
-        let lang_ptr = (api.transcript_language)(p);
+        let text_ptr = transcript_text(p);
+        let lang_ptr = transcript_language(p);
         let t = Transcript {
             text: if text_ptr.is_null() {
                 String::new()
@@ -1199,9 +1273,9 @@ fn transcript_with(api: &SpeechApi, p: *mut c_void) -> Result<Transcript, Error>
             } else {
                 CStr::from_ptr(lang_ptr).to_string_lossy().into_owned()
             },
-            api_ms: (api.transcript_api_ms)(p),
+            api_ms: transcript_api_ms(p),
         };
-        (api.transcript_free)(p);
+        transcript_free(p);
         Ok(t)
     }
 }
@@ -1229,9 +1303,12 @@ impl Asr {
         if operation.is_some_and(Operation::requested) {
             return Err(Error::Cancelled);
         }
-        if !api.available() {
+        if !api.has_asr() {
             return Err(Error::UnsupportedAbi);
         }
+        let Some(asr_create) = api.asr_create else {
+            return Err(Error::UnsupportedAbi);
+        };
         let prepared = c.prepare()?;
         if operation.is_some_and(Operation::requested) {
             return Err(Error::Cancelled);
@@ -1241,12 +1318,14 @@ impl Asr {
             if let (Some(op), Some(create)) = (operation, api.asr_create_cancellable) {
                 create(&prepared.raw, op.token(), &mut out)
             } else {
-                (api.asr_create)(&prepared.raw, &mut out)
+                asr_create(&prepared.raw, &mut out)
             }
         };
         if let Err(err) = check_with(status, api.last_error) {
             if !out.is_null() {
-                unsafe { (api.asr_free)(out) };
+                if let Some(asr_free) = api.asr_free {
+                    unsafe { asr_free(out) };
+                }
             }
             return Err(err);
         }
@@ -1257,7 +1336,9 @@ impl Asr {
             });
         }
         if operation.is_some_and(Operation::requested) {
-            unsafe { (api.asr_free)(out) };
+            if let Some(asr_free) = api.asr_free {
+                unsafe { asr_free(out) };
+            }
             return Err(Error::Cancelled);
         }
         Ok(Self {
@@ -1313,6 +1394,9 @@ impl Asr {
         let lang = language.map(cstring_err).transpose()?;
         let raw_policy = RawExecPolicy::from(policy);
         let token = operation.as_ref().map_or(ptr::null_mut(), Operation::token);
+        let Some(asr_run) = self.api.asr_run else {
+            return Err(Error::UnsupportedAbi);
+        };
         let mut out = ptr::null_mut();
         let status = unsafe {
             if let Some(run_ex) = self.api.asr_run_ex {
@@ -1337,12 +1421,14 @@ impl Asr {
                     &mut out,
                 )
             } else {
-                (self.api.asr_run)(self.raw, pcm16k.as_ptr(), pcm16k.len(), cp(&lang), &mut out)
+                asr_run(self.raw, pcm16k.as_ptr(), pcm16k.len(), cp(&lang), &mut out)
             }
         };
         if let Err(err) = check_with(status, self.api.last_error) {
             if !out.is_null() {
-                unsafe { (self.api.transcript_free)(out) };
+                if let Some(transcript_free) = self.api.transcript_free {
+                    unsafe { transcript_free(out) };
+                }
             }
             return Err(err);
         }
@@ -1353,7 +1439,10 @@ impl Asr {
         Ok(t)
     }
     pub fn accept(&mut self, pcm16k: &[f32]) -> Result<(), String> {
-        check(unsafe { (self.api.asr_accept)(self.raw, pcm16k.as_ptr(), pcm16k.len()) })
+        let Some(asr_accept) = self.api.asr_accept else {
+            return Err(Error::UnsupportedAbi.to_string());
+        };
+        check(unsafe { asr_accept(self.raw, pcm16k.as_ptr(), pcm16k.len()) })
     }
     pub fn finish(&mut self, language: Option<&str>) -> Result<Transcript, String> {
         self.finish_with_op(language, &ExecPolicy::default(), None)
@@ -1394,6 +1483,9 @@ impl Asr {
         let lang = language.map(cstring_err).transpose()?;
         let raw_policy = RawExecPolicy::from(policy);
         let token = operation.as_ref().map_or(ptr::null_mut(), Operation::token);
+        let Some(asr_finish) = self.api.asr_finish else {
+            return Err(Error::UnsupportedAbi);
+        };
         let mut out = ptr::null_mut();
         let status = unsafe {
             if let Some(finish_ex) = self.api.asr_finish_ex {
@@ -1403,12 +1495,14 @@ impl Asr {
             {
                 finish_cancellable(self.raw, cp(&lang), token, &mut out)
             } else {
-                (self.api.asr_finish)(self.raw, cp(&lang), &mut out)
+                asr_finish(self.raw, cp(&lang), &mut out)
             }
         };
         if let Err(err) = check_with(status, self.api.last_error) {
             if !out.is_null() {
-                unsafe { (self.api.transcript_free)(out) };
+                if let Some(transcript_free) = self.api.transcript_free {
+                    unsafe { transcript_free(out) };
+                }
             }
             return Err(err);
         }
@@ -1419,7 +1513,10 @@ impl Asr {
         Ok(t)
     }
     pub fn reset(&mut self) -> Result<(), String> {
-        check(unsafe { (self.api.asr_reset)(self.raw) })
+        let Some(asr_reset) = self.api.asr_reset else {
+            return Err(Error::UnsupportedAbi.to_string());
+        };
+        check(unsafe { asr_reset(self.raw) })
     }
     /// Request cooperative cancellation of an in-flight ASR operation on this handle.
     pub fn cancel(&self) {
@@ -1430,7 +1527,9 @@ impl Asr {
 }
 impl Drop for Asr {
     fn drop(&mut self) {
-        unsafe { (self.api.asr_free)(self.raw) }
+        if let Some(asr_free) = self.api.asr_free {
+            unsafe { asr_free(self.raw) }
+        }
     }
 }
 
@@ -1791,38 +1890,38 @@ pub(crate) mod test_support {
 
     pub(crate) fn mock_speech_api(cooperative: bool, with_ex: bool) -> SpeechApi {
         SpeechApi {
-            speech_abi_version: mock_abi_one,
-            speech_catalog_json: mock_catalog_json,
+            speech_abi_version: Some(mock_abi_one),
+            speech_catalog_json: Some(mock_catalog_json),
             last_error: mock_last_error,
-            tts_create: mock_create_plain,
+            tts_create: Some(mock_create_plain),
             tts_create_cancellable: Some(mock_create),
-            tts_synthesize: mock_tts_synth_plain,
+            tts_synthesize: Some(mock_tts_synth_plain),
             tts_synthesize_cancellable: Some(mock_tts_synth_cancellable),
             tts_synthesize_ex: with_ex.then_some(mock_tts_synth_ex),
             tts_cancel: None,
-            tts_free: mock_free,
-            speech_audio_samples: mock_audio_samples,
-            speech_audio_frames: mock_audio_frames,
-            speech_audio_sample_rate: mock_audio_rate,
-            speech_audio_channels: mock_audio_channels,
-            speech_audio_metrics: mock_audio_metrics,
-            speech_audio_free: mock_audio_free,
-            asr_create: mock_create_plain,
+            tts_free: Some(mock_free),
+            speech_audio_samples: Some(mock_audio_samples),
+            speech_audio_frames: Some(mock_audio_frames),
+            speech_audio_sample_rate: Some(mock_audio_rate),
+            speech_audio_channels: Some(mock_audio_channels),
+            speech_audio_metrics: Some(mock_audio_metrics),
+            speech_audio_free: Some(mock_audio_free),
+            asr_create: Some(mock_create_plain),
             asr_create_cancellable: Some(mock_create),
-            asr_run: mock_asr_run_plain,
+            asr_run: Some(mock_asr_run_plain),
             asr_run_cancellable: Some(mock_asr_run_cancellable),
             asr_run_ex: with_ex.then_some(mock_asr_run_ex),
-            asr_accept: mock_asr_accept,
-            asr_finish: mock_asr_finish_plain,
+            asr_accept: Some(mock_asr_accept),
+            asr_finish: Some(mock_asr_finish_plain),
             asr_finish_cancellable: Some(mock_asr_finish_cancellable),
             asr_finish_ex: with_ex.then_some(mock_asr_finish_ex),
-            asr_reset: mock_asr_reset,
+            asr_reset: Some(mock_asr_reset),
             asr_cancel: None,
-            asr_free: mock_free,
-            transcript_text: mock_transcript_text,
-            transcript_language: mock_transcript_lang,
-            transcript_api_ms: mock_transcript_ms,
-            transcript_free: mock_transcript_free,
+            asr_free: Some(mock_free),
+            transcript_text: Some(mock_transcript_text),
+            transcript_language: Some(mock_transcript_lang),
+            transcript_api_ms: Some(mock_transcript_ms),
+            transcript_free: Some(mock_transcript_free),
             parallel_version: Some(mock_parallel_two),
             cooperative_version: cooperative.then_some(mock_abi_one),
             cancel_api: mock_cancel_api(cooperative),
@@ -2206,6 +2305,23 @@ mod tests {
         ));
         assert!(matches!(
             tts.synthesize_ex(&Request::new("ok").with_speed(1.5), &ExecPolicy::default(), None),
+            Err(Error::UnsupportedAbi)
+        ));
+    }
+
+    #[test]
+    fn missing_speech_abi_returns_zero_and_unsupported() {
+        let api = SpeechApi::empty(mock_cancel_api(false));
+        assert_eq!(api.abi_version(), 0);
+        assert!(!api.available());
+        assert!(!api.has_tts());
+        assert!(!api.has_asr());
+        assert!(matches!(
+            Tts::open_with_op(api, &Config::new("pocket_tts", "ok"), None),
+            Err(Error::UnsupportedAbi)
+        ));
+        assert!(matches!(
+            Asr::open_with_op(api, &Config::new("sense_asr", "ok"), None),
             Err(Error::UnsupportedAbi)
         ));
     }

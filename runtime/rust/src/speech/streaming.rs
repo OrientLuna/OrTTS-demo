@@ -3,13 +3,16 @@
 //! `streaming_paraformer` and `zipformer_bilingual` (bilingual/Chinese with
 //! `silence_ms` automatic utterance segmentation).
 use super::{Config, RawConfig};
-use crate::check;
+use crate::{
+    cancellation::{resolve_symbol, NativeImage},
+    check, Error,
+};
 use std::{
     ffi::{c_char, c_void, CStr},
     marker::PhantomData,
     ptr,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 #[repr(C)]
@@ -392,36 +395,97 @@ pub fn parse_catalog_families(catalog_json: &str) -> Vec<String> {
     out
 }
 type Callback = unsafe extern "C" fn(*mut c_void, *const RawEvent) -> i32;
-extern "C" {
-    fn ortts_asr_stream_abi_version() -> u32;
-    fn ortts_asr_stream_create(
-        c: *const RawConfig,
-        s: *const Settings,
-        out: *mut *mut c_void,
-    ) -> i32;
-    fn ortts_asr_stream_accept(
-        e: *mut c_void,
-        p: *const f32,
-        n: usize,
-        cb: Callback,
-        u: *mut c_void,
-    ) -> i32;
-    fn ortts_asr_stream_finish(e: *mut c_void, cb: Callback, u: *mut c_void) -> i32;
-    fn ortts_asr_stream_reset(e: *mut c_void) -> i32;
-    fn ortts_asr_stream_cancel(e: *mut c_void);
-    fn ortts_asr_stream_get_stats(e: *mut c_void, s: *mut Stats) -> i32;
-    fn ortts_asr_stream_free(e: *mut c_void);
+type AsrStreamAbiVersionFn = unsafe extern "C" fn() -> u32;
+type AsrStreamCreateFn =
+    unsafe extern "C" fn(*const RawConfig, *const Settings, *mut *mut c_void) -> i32;
+type AsrStreamAcceptFn =
+    unsafe extern "C" fn(*mut c_void, *const f32, usize, Callback, *mut c_void) -> i32;
+type AsrStreamFinishFn = unsafe extern "C" fn(*mut c_void, Callback, *mut c_void) -> i32;
+type AsrStreamResetFn = unsafe extern "C" fn(*mut c_void) -> i32;
+type AsrStreamCancelFn = unsafe extern "C" fn(*mut c_void);
+type AsrStreamGetStatsFn = unsafe extern "C" fn(*mut c_void, *mut Stats) -> i32;
+type AsrStreamFreeFn = unsafe extern "C" fn(*mut c_void);
+
+#[derive(Clone, Copy)]
+struct StreamingApi {
+    abi_version: Option<AsrStreamAbiVersionFn>,
+    create: Option<AsrStreamCreateFn>,
+    accept: Option<AsrStreamAcceptFn>,
+    finish: Option<AsrStreamFinishFn>,
+    reset: Option<AsrStreamResetFn>,
+    cancel: Option<AsrStreamCancelFn>,
+    get_stats: Option<AsrStreamGetStatsFn>,
+    free: Option<AsrStreamFreeFn>,
 }
+
+impl StreamingApi {
+    const fn empty() -> Self {
+        Self {
+            abi_version: None,
+            create: None,
+            accept: None,
+            finish: None,
+            reset: None,
+            cancel: None,
+            get_stats: None,
+            free: None,
+        }
+    }
+
+    fn discover() -> Self {
+        let Some(image) = NativeImage::open_linked() else {
+            return Self::empty();
+        };
+        unsafe {
+            Self {
+                abi_version: resolve_symbol!(
+                    image,
+                    "ortts_asr_stream_abi_version",
+                    AsrStreamAbiVersionFn
+                ),
+                create: resolve_symbol!(image, "ortts_asr_stream_create", AsrStreamCreateFn),
+                accept: resolve_symbol!(image, "ortts_asr_stream_accept", AsrStreamAcceptFn),
+                finish: resolve_symbol!(image, "ortts_asr_stream_finish", AsrStreamFinishFn),
+                reset: resolve_symbol!(image, "ortts_asr_stream_reset", AsrStreamResetFn),
+                cancel: resolve_symbol!(image, "ortts_asr_stream_cancel", AsrStreamCancelFn),
+                get_stats: resolve_symbol!(
+                    image,
+                    "ortts_asr_stream_get_stats",
+                    AsrStreamGetStatsFn
+                ),
+                free: resolve_symbol!(image, "ortts_asr_stream_free", AsrStreamFreeFn),
+            }
+        }
+    }
+
+    fn available(self) -> bool {
+        self.abi_version.is_some_and(|f| unsafe { f() == 1 })
+            && self.create.is_some()
+            && self.accept.is_some()
+            && self.finish.is_some()
+            && self.reset.is_some()
+            && self.get_stats.is_some()
+            && self.free.is_some()
+    }
+}
+
+fn streaming_api() -> StreamingApi {
+    static API: OnceLock<StreamingApi> = OnceLock::new();
+    *API.get_or_init(StreamingApi::discover)
+}
+
 pub fn available() -> bool {
-    unsafe { ortts_asr_stream_abi_version() == 1 }
+    streaming_api().available()
 }
 pub struct Stream {
     raw: *mut c_void,
+    api: StreamingApi,
     _local: PhantomData<Rc<()>>,
     cancellation: Cancellation,
 }
 struct CancelState {
     raw: *mut c_void,
+    cancel: Option<AsrStreamCancelFn>,
 }
 // SAFETY: the pointer is only used for the C API's atomic cancellation call,
 // while holding the mutex. Stream::drop invalidates it under the same mutex
@@ -438,7 +502,9 @@ impl Cancellation {
     pub fn cancel(&self) {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !state.raw.is_null() {
-            unsafe { ortts_asr_stream_cancel(state.raw) }
+            if let Some(cancel_fn) = state.cancel {
+                unsafe { cancel_fn(state.raw) }
+            }
         }
     }
 }
@@ -497,17 +563,25 @@ impl Stream {
     /// with `streaming = true` and offline-only fields cleared (`Config::new_streaming_asr`).
     /// `Settings` configures partial cadence, `silence_ms` endpointing, and segment limits.
     pub fn new(c: &Config<'_>, settings: Settings) -> Result<Self, String> {
-        if !available() {
-            return Err("Incremental ASR feature disabled or unsupported ABI".into());
+        let api = streaming_api();
+        if !api.available() {
+            return Err(Error::UnsupportedAbi.to_string());
         }
+        let Some(create_fn) = api.create else {
+            return Err(Error::UnsupportedAbi.to_string());
+        };
         let prepared = c.prepare().map_err(|e| e.to_string())?;
         let mut out = ptr::null_mut();
-        check(unsafe { ortts_asr_stream_create(&prepared.raw, &settings, &mut out) })?;
+        check(unsafe { create_fn(&prepared.raw, &settings, &mut out) })?;
         Ok(Self {
             raw: out,
+            api,
             _local: PhantomData,
             cancellation: Cancellation {
-                state: Arc::new(Mutex::new(CancelState { raw: out })),
+                state: Arc::new(Mutex::new(CancelState {
+                    raw: out,
+                    cancel: api.cancel,
+                })),
             },
         })
     }
@@ -517,12 +591,15 @@ impl Stream {
         pcm: &[f32],
         mut callback: F,
     ) -> Result<(), String> {
+        let Some(accept_fn) = self.api.accept else {
+            return Err(Error::UnsupportedAbi.to_string());
+        };
         let mut receiver = Receiver {
             callback: &mut callback,
             failed: None,
         };
         let status = unsafe {
-            ortts_asr_stream_accept(
+            accept_fn(
                 self.raw,
                 pcm.as_ptr(),
                 pcm.len(),
@@ -536,12 +613,15 @@ impl Stream {
         check(status)
     }
     pub fn finish_with<F: FnMut(&Event) -> bool>(&mut self, mut callback: F) -> Result<(), String> {
+        let Some(finish_fn) = self.api.finish else {
+            return Err(Error::UnsupportedAbi.to_string());
+        };
         let mut receiver = Receiver {
             callback: &mut callback,
             failed: None,
         };
         let status = unsafe {
-            ortts_asr_stream_finish(
+            finish_fn(
                 self.raw,
                 receive::<F>,
                 &mut receiver as *mut _ as *mut c_void,
@@ -569,7 +649,10 @@ impl Stream {
         Ok(events)
     }
     pub fn reset(&mut self) -> Result<(), String> {
-        check(unsafe { ortts_asr_stream_reset(self.raw) })
+        let Some(reset_fn) = self.api.reset else {
+            return Err(Error::UnsupportedAbi.to_string());
+        };
+        check(unsafe { reset_fn(self.raw) })
     }
     pub fn cancel(&self) {
         self.cancellation.cancel()
@@ -578,11 +661,14 @@ impl Stream {
         self.cancellation.clone()
     }
     pub fn stats(&self) -> Result<Stats, String> {
+        let Some(get_stats_fn) = self.api.get_stats else {
+            return Err(Error::UnsupportedAbi.to_string());
+        };
         let mut stats = Stats {
             size: std::mem::size_of::<Stats>() as u32,
             ..Stats::default()
         };
-        check(unsafe { ortts_asr_stream_get_stats(self.raw, &mut stats) })?;
+        check(unsafe { get_stats_fn(self.raw, &mut stats) })?;
         Ok(stats)
     }
 }
@@ -596,7 +682,9 @@ impl Drop for Stream {
                 .unwrap_or_else(|e| e.into_inner());
             state.raw = ptr::null_mut();
         }
-        unsafe { ortts_asr_stream_free(self.raw) }
+        if let Some(free_fn) = self.api.free {
+            unsafe { free_fn(self.raw) }
+        }
     }
 }
 
@@ -713,5 +801,10 @@ mod tests {
             vec!["moonshine_asr".to_string()]
         );
         assert!(parse_catalog_families("not json").is_empty());
+    }
+
+    #[test]
+    fn empty_streaming_api_is_unavailable() {
+        assert!(!StreamingApi::empty().available());
     }
 }
