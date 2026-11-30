@@ -22,7 +22,13 @@ MAX_PACKAGE = 16 * 1024**3
 
 def base_url(package, channel):
     revision = PACKAGES[package][1]
-    suffix = "variants/ptq-q4/" if package == "Q4" else ""
+    suffixes = {
+        "S15": "variants/v0.5-s15/",
+        "G4": "variants/v0.5-g4/",
+        "P5": "variants/v0.5-p5/",
+        "Q4": "variants/ptq-q4/",
+    }
+    suffix = suffixes.get(package, "")
     return f"{CHANNELS[channel]}OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/{revision}/{suffix}"
 
 

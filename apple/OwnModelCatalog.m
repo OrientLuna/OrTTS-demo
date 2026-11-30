@@ -43,6 +43,10 @@ BOOL OrTTSSaveOwnCatalog(NSURL*file,NSArray*models,NSError**error){NSData*b=[NSJ
 
 NSString *OrTTSOwnModelTitle(NSDictionary*entry){
  if([entry[@"id"]isEqual:@"research-four-round-expanded-1235"])return @"0.6B · 扩池四轮 P3（本地导入）";
+ NSString *path=entry[@"manifest_path"]?:entry[@"manifest_url"]?:@"";
+ if([path containsString:@"v0.5-g4"])return @"0.6B · 极速版 G4 (v0.5)";
+ if([path containsString:@"v0.5-s15"])return @"0.6B · 均衡版 S15 (v0.5)";
+ if([path containsString:@"v0.5-p5"])return @"0.6B · 高保真版 P5 (v0.5)";
  if([entry[@"p3_only"]boolValue])return @"0.6B · Q4量化（精简）";
  if([entry[@"decoder"]isEqual:@"qwen_lfm"])return @"0.6B · LFM解码（历史版）";
  if([entry[@"id"]hasSuffix:@"-1.7B"])return @"1.7B · Q8量化（增强）";

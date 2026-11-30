@@ -31,15 +31,19 @@
 
 ## 模型与后端支持
 
-### OrTTS 自研模型
+### OrTTS 自研模型（`v0.5.0` 三档位）
 
 | 模型包 | 推理版本 | 说明 |
 |---|---|---|
-| 0.6B · Q4（精简） | P3 | 默认推荐组合，内存占用更低 |
-| 0.6B · Q8（均衡） | P3 / P5 | 标准精度模型包 |
+| 0.6B · 均衡版 S15 (`v0.5`) | P3 | **默认推荐**：QAT Q4 + 3 层蒸馏 + 重对齐桥，SM8475 加速 4.29×，音质与速度最佳平衡 |
+| 0.6B · 极速版 G4 (`v0.5`) | P3 | **4 轮几何分组**（`1/2/4/8`），SM8475 热 RTF `0.308`（7.44× 加速） |
+| 0.6B · 高保真版 P5 (`v0.5`) | P5 | 保留原生 5 层残余预测器 + QAT Q4 与重对齐桥，追求最高自然度与音色 |
+| 0.6B · Q4 / Q8（`v0.3.1` 兼容） | P3 / P5 | 历史兼容档位 |
 | 1.7B · Q8（增强） | P3 / P5 | 移动端可选 |
 
-音色随模型包提供（女声 1 / 女声 2 / 男声 1 / 男声 2）。模型仓库：[0.6B](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B) · [1.7B](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-1.7B)，资源准备见[模型资产](docs/MODEL_ASSETS.md)与[模型目录](docs/OWN_MODEL_CATALOG.md)。
+音色随模型包提供（女声 1 / 女声 2 / 男声 1 / 男声 2）。模型与技术报告主仓库：[0.6B (`v0.5.0`)](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B) · [1.7B](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-1.7B)，资源准备见[模型资产](docs/MODEL_ASSETS.md)与[模型目录](docs/OWN_MODEL_CATALOG.md)。
+
+> **开源构建说明（预编译私有引擎策略）**：底层 `ortts-engine` 当前暂保持私有；公开构建桌面 CLI、Android APK、iOS App 或 Rust SDK 时，请从 [GitHub Releases](https://github.com/OrientLuna/OrTTS-demo/releases) 下载对应平台的预编译引擎包，并通过 `-DORTTS_ENGINE_PREFIX=<引擎目录>`（`build.py --engine-dir` / `build_android.py --engine-dir` / Rust `ORTTS_LIB_DIR` & `ORTTS_FRAMEWORK_DIR`）直接链接。
 
 ### 其他 TTS / ASR 后端
 

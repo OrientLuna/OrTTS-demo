@@ -149,6 +149,7 @@ def main():
             subprocess.run(command, check=True)
         runtime_contract = {
             "schema": "ortts-prebuilt-runtime-v1",
+            "engine_version": "0.5.0",
             "abi_version": 1,
             "engine_feature_version": 2,
             "speech_abi_version": 0,

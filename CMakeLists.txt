@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OrTTSDemo VERSION 0.1.0 LANGUAGES C CXX)
+project(OrTTSDemo VERSION 0.5.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
@@ -42,50 +42,71 @@ set(_ortts_cpu_auto_modules
 
 if(ORTTS_ENGINE_PREFIX)
   get_filename_component(_ortts_prefix "${ORTTS_ENGINE_PREFIX}" ABSOLUTE)
-  if(APPLE)
-    set(_ortts_lib_names libortts.dylib ortts)
+  if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(_ortts_prebuilt_framework "${_ortts_prefix}/OrTTS.framework")
+    if(NOT EXISTS "${_ortts_prebuilt_framework}/OrTTS")
+      message(FATAL_ERROR "Prebuilt OrTTS.framework not found under ORTTS_ENGINE_PREFIX=${_ortts_prefix}")
+    endif()
+    if(EXISTS "${_ortts_prebuilt_framework}/Headers/ortts_engine.h")
+      set(_ortts_include_dir "${_ortts_prebuilt_framework}/Headers")
+    elseif(EXISTS "${_ortts_prefix}/include/ortts_engine.h")
+      set(_ortts_include_dir "${_ortts_prefix}/include")
+    elseif(EXISTS "${ORTTS_ENGINE_SOURCE}/include/ortts_engine.h")
+      set(_ortts_include_dir "${ORTTS_ENGINE_SOURCE}/include")
+    else()
+      message(FATAL_ERROR "ortts-engine headers not found under ${_ortts_prebuilt_framework}/Headers or ${_ortts_prefix}/include")
+    endif()
+    add_library(ortts_runtime SHARED IMPORTED GLOBAL)
+    set_target_properties(ortts_runtime PROPERTIES
+      IMPORTED_LOCATION "${_ortts_prebuilt_framework}/OrTTS"
+      INTERFACE_INCLUDE_DIRECTORIES "${_ortts_include_dir}"
+    )
   else()
-    set(_ortts_lib_names libortts.so ortts)
-  endif()
-  find_library(ORTTS_PREBUILT_LIBRARY
-    NAMES ${_ortts_lib_names}
-    PATHS "${_ortts_prefix}/lib" "${_ortts_prefix}"
-    NO_DEFAULT_PATH
-    NO_CMAKE_FIND_ROOT_PATH
-  )
-  if(NOT ORTTS_PREBUILT_LIBRARY)
-    message(FATAL_ERROR "Prebuilt libortts not found under ORTTS_ENGINE_PREFIX=${_ortts_prefix}")
-  endif()
+    if(APPLE)
+      set(_ortts_lib_names libortts.dylib ortts)
+    else()
+      set(_ortts_lib_names libortts.so ortts)
+    endif()
+    find_library(ORTTS_PREBUILT_LIBRARY
+      NAMES ${_ortts_lib_names}
+      PATHS "${_ortts_prefix}/lib" "${_ortts_prefix}"
+      NO_DEFAULT_PATH
+      NO_CMAKE_FIND_ROOT_PATH
+    )
+    if(NOT ORTTS_PREBUILT_LIBRARY)
+      message(FATAL_ERROR "Prebuilt libortts not found under ORTTS_ENGINE_PREFIX=${_ortts_prefix}")
+    endif()
 
-  if(EXISTS "${_ortts_prefix}/include/ortts_engine.h" AND EXISTS "${_ortts_prefix}/include/audiocpp.h")
-    set(_ortts_include_dir "${_ortts_prefix}/include")
-  elseif(EXISTS "${ORTTS_ENGINE_SOURCE}/include/ortts_engine.h")
-    set(_ortts_include_dir "${ORTTS_ENGINE_SOURCE}/include")
-  else()
-    message(FATAL_ERROR "ortts-engine headers not found under ${_ortts_prefix}/include or ${ORTTS_ENGINE_SOURCE}/include")
-  endif()
+    if(EXISTS "${_ortts_prefix}/include/ortts_engine.h" AND EXISTS "${_ortts_prefix}/include/audiocpp.h")
+      set(_ortts_include_dir "${_ortts_prefix}/include")
+    elseif(EXISTS "${ORTTS_ENGINE_SOURCE}/include/ortts_engine.h")
+      set(_ortts_include_dir "${ORTTS_ENGINE_SOURCE}/include")
+    else()
+      message(FATAL_ERROR "ortts-engine headers not found under ${_ortts_prefix}/include or ${ORTTS_ENGINE_SOURCE}/include")
+    endif()
 
-  add_library(ortts_runtime SHARED IMPORTED GLOBAL)
-  set_target_properties(ortts_runtime PROPERTIES
-    IMPORTED_LOCATION "${ORTTS_PREBUILT_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${_ortts_include_dir}"
-  )
+    add_library(ortts_runtime SHARED IMPORTED GLOBAL)
+    set_target_properties(ortts_runtime PROPERTIES
+      IMPORTED_LOCATION "${ORTTS_PREBUILT_LIBRARY}"
+      INTERFACE_INCLUDE_DIRECTORIES "${_ortts_include_dir}"
+    )
 
-  set(_ortts_prebuilt_extra_libs "")
-  if(ORTTS_ANDROID_CPU_AUTO)
-    foreach(_mod IN LISTS _ortts_cpu_auto_modules)
-      set(_mod_var "ORTTS_PREBUILT_${_mod}")
-      find_library(${_mod_var}
-        NAMES "lib${_mod}.so"
-        PATHS "${_ortts_prefix}/lib" "${_ortts_prefix}"
-        NO_DEFAULT_PATH
-        NO_CMAKE_FIND_ROOT_PATH
-      )
-      if(NOT ${_mod_var})
-        message(FATAL_ERROR "Prebuilt --cpu-auto library lib${_mod}.so not found under ${_ortts_prefix}")
-      endif()
-      list(APPEND _ortts_prebuilt_extra_libs "${${_mod_var}}")
-    endforeach()
+    set(_ortts_prebuilt_extra_libs "")
+    if(ORTTS_ANDROID_CPU_AUTO)
+      foreach(_mod IN LISTS _ortts_cpu_auto_modules)
+        set(_mod_var "ORTTS_PREBUILT_${_mod}")
+        find_library(${_mod_var}
+          NAMES "lib${_mod}.so"
+          PATHS "${_ortts_prefix}/lib" "${_ortts_prefix}"
+          NO_DEFAULT_PATH
+          NO_CMAKE_FIND_ROOT_PATH
+        )
+        if(NOT ${_mod_var})
+          message(FATAL_ERROR "Prebuilt --cpu-auto library lib${_mod}.so not found under ${_ortts_prefix}")
+        endif()
+        list(APPEND _ortts_prebuilt_extra_libs "${${_mod_var}}")
+      endforeach()
+    endif()
   endif()
 else()
   if(NOT EXISTS "${ORTTS_ENGINE_SOURCE}/CMakeLists.txt")
@@ -96,25 +117,39 @@ else()
 endif()
 
 # Native CLI entry point
-add_executable(ortts-tts src/tts_main.cpp)
-target_compile_definitions(ortts-tts PRIVATE AUDIOCPP_ORTTS_JOINT=1 AUDIOCPP_VERSION_STRING="ortts-demo-local-0.1.0")
-target_link_libraries(ortts-tts PRIVATE ortts_runtime)
-if(APPLE)
-  set_target_properties(ortts-tts PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
-elseif(UNIX)
-  set_target_properties(ortts-tts PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  add_executable(ortts-tts src/tts_main.cpp)
+  target_compile_definitions(ortts-tts PRIVATE AUDIOCPP_ORTTS_JOINT=1 AUDIOCPP_VERSION_STRING="ortts-demo-0.5.0")
+  target_link_libraries(ortts-tts PRIVATE ortts_runtime)
+  if(APPLE)
+    set_target_properties(ortts-tts PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
+  elseif(UNIX)
+    set_target_properties(ortts-tts PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+  endif()
+  if(ANDROID)
+    target_link_libraries(ortts-tts PRIVATE log)
+    target_link_options(ortts-tts PRIVATE "-Wl,-z,max-page-size=16384")
+  endif()
+  install(TARGETS ortts-tts RUNTIME DESTINATION bin BUNDLE DESTINATION bin)
 endif()
-if(ANDROID)
-  target_link_libraries(ortts-tts PRIVATE log)
-  target_link_options(ortts-tts PRIVATE "-Wl,-z,max-page-size=16384")
-endif()
-install(TARGETS ortts-tts RUNTIME DESTINATION bin BUNDLE DESTINATION bin)
 
 if(ORTTS_BUILD_ENGINE_PLUGIN)
   if(ORTTS_CPU_PROFILE STREQUAL "legacy")
     message(FATAL_ERROR "Plugin builds require an explicit ORTTS_CPU_PROFILE; use tools/build_engine.py")
   endif()
-  if(ORTTS_ENGINE_PREFIX)
+  if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    if(ORTTS_ENGINE_PREFIX)
+      add_custom_target(ortts_engine)
+      install(DIRECTORY "${_ortts_prebuilt_framework}" DESTINATION . COMPONENT Engine)
+      install(FILES "${_ortts_include_dir}/ortts_engine.h" "${_ortts_include_dir}/ortts_capi.h"
+        DESTINATION include COMPONENT Engine)
+    else()
+      add_custom_target(ortts_engine DEPENDS ortts)
+      install(TARGETS ortts FRAMEWORK DESTINATION . COMPONENT Engine)
+      install(FILES "${ORTTS_ENGINE_SOURCE}/include/ortts_engine.h" "${ORTTS_ENGINE_SOURCE}/include/ortts_capi.h"
+        DESTINATION include COMPONENT Engine)
+    endif()
+  elseif(ORTTS_ENGINE_PREFIX)
     add_custom_target(ortts_engine)
     install(PROGRAMS "${ORTTS_PREBUILT_LIBRARY}" DESTINATION lib COMPONENT Engine)
     if(ORTTS_ANDROID_CPU_AUTO)

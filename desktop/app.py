@@ -15,7 +15,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from desktop.audio import Player
-from desktop.models import available_packages, LOCAL_ONLY_PACKAGES, P3_ONLY_PACKAGES, PACKAGES, VOICE_NAMES
+from desktop.models import available_packages, LOCAL_ONLY_PACKAGES, P3_ONLY_PACKAGES, P5_ONLY_PACKAGES, PACKAGES, VOICE_NAMES
 from desktop.engine import supports_four_round
 from desktop.worker import Worker
 from desktop.download import CHANNELS
@@ -105,8 +105,8 @@ class App:
         ttk.Label(model, textvariable=self.model_status, style="CardMuted.TLabel").grid(row=0, column=1, columnspan=3, sticky="e", pady=(0, 12))
         ttk.Label(model, text="模型版本", style="Card.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 12))
         self.packages = available_packages(supports_four_round(library))
-        package = config.get("package", "Q4")
-        package = package if isinstance(package, str) and package in self.packages else "Q4"
+        package = config.get("package", "S15")
+        package = package if isinstance(package, str) and package in self.packages else "S15"
         self.package = tk.StringVar(value=self.packages[package][0])
         self.package_box = ttk.Combobox(model, textvariable=self.package, values=[p[0] for p in self.packages.values()], state="readonly")
         self.package_box.grid(row=1, column=1, columnspan=3, sticky="ew")
@@ -131,8 +131,8 @@ class App:
         options = ttk.Frame(model, style="CardInner.TFrame")
         options.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(14, 0))
         ttk.Label(options, text="推理版本", style="Card.TLabel").pack(side="left")
-        self.variant = tk.StringVar(value="P3")
-        self.variant_box = ttk.Combobox(options, textvariable=self.variant, values=["P3"] if package in P3_ONLY_PACKAGES else ["P3", "P5"], width=7, state="readonly")
+        self.variant = tk.StringVar(value="P5" if package in P5_ONLY_PACKAGES else "P3")
+        self.variant_box = ttk.Combobox(options, textvariable=self.variant, values=["P5"] if package in P5_ONLY_PACKAGES else ["P3"] if package in P3_ONLY_PACKAGES else ["P3", "P5"], width=7, state="readonly")
         self.variant_box.pack(side="left", padx=(8, 20))
         ttk.Label(options, text="音色", style="Card.TLabel").pack(side="left")
         self.voice = tk.StringVar(value="")
@@ -300,8 +300,8 @@ class App:
         self.pack = None
         self.voice.set("")
         self.voice_box.configure(values=[])
-        self.variant.set("P3")
-        self.variant_box.configure(values=["P3"] if package in P3_ONLY_PACKAGES else ["P3", "P5"])
+        self.variant.set("P5" if package in P5_ONLY_PACKAGES else "P3")
+        self.variant_box.configure(values=["P5"] if package in P5_ONLY_PACKAGES else ["P3"] if package in P3_ONLY_PACKAGES else ["P3", "P5"])
         self.model_status.set("尚未校验此版本")
         self._submit("release")
         if package in LOCAL_ONLY_PACKAGES:
@@ -413,7 +413,7 @@ class App:
                     self.voice_box.configure(values=[VOICE_NAMES[v] for v in value.voices])
                     self.voice.set(VOICE_NAMES[value.voices[0]])
                     self.variant_box.configure(values=value.variants)
-                    self.variant.set("P3")
+                    self.variant.set(value.variants[0] if value.variants else "P3")
                     self.verified_directories = [str(value.root)] + [p for p in self.verified_directories if p != str(value.root)][:7]
                     self.save_settings()
                     self.model_status.set(f"已校验 · {len(value.voices)} 个音色")

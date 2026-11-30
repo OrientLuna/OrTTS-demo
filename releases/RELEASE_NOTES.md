@@ -1,5 +1,6 @@
 # 发行记录
 
+- **v0.5.0**（2026-12-01）：全面升级为私有 `ortts-engine` 预编译分发架构，接入 ModelScope `v0.5.0` 归并三档模型（均衡版 `v0.5-s15`、极速版 `v0.5-g4`、高保真版 `v0.5-p5`），完善 iOS `OrTTS.framework` 与 Rust SDK（`0.5.0`）预编译兼容；Linux x86_64 与 Android `arm64-auto` 预编译包及 APK 已就绪，Apple / iOS XCFramework 可在 macOS 上通过 `tools/build_engine.py` + `tools/package_apple_engine.py` 直接生成。
 - **v0.4.4**（2026-11-17）：首个正式版发布，提供已签名公证的 macOS ARM64 DMG 与 Android ARM64 APK，见 [GitHub Releases](https://github.com/OrientLuna/OrTTS-demo/releases/tag/v0.4.4)。
 - [0.4.0 候选：多模型手机 Demo](RELEASE_NOTES-0.4.0.md)（历史候选记录）。
 - [0.3.1-preview](RELEASE_NOTES-0.3.1-preview.md)，既有 Android 预览版。

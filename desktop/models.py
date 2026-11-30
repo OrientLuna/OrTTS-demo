@@ -6,21 +6,25 @@ import json
 
 
 PACKAGES = {
-    "Q4": ("0.6B · Q4量化（精简）", "v0.3.1-ptq-q4", "26cf9f79991fa38eb766541ee34a964c4521cb5130fd61034dad3302bebd0017"),
+    "S15": ("0.6B · 均衡版 S15 (v0.5)", "v0.5.0", "86291b6f370c60c4703280eed3f596d15bad8ee65dc18074093a87759a74124a"),
+    "G4": ("0.6B · 极速版 G4 (v0.5)", "v0.5.0", "46d8330a7586be9d9eb11639d51e902e4d222675bf524bf18f7b10f6540f0fd8"),
+    "P5": ("0.6B · 高保真版 P5 (v0.5)", "v0.5.0", "75f2b0fd661107836d1b2ef5e80006c4bb4ac8afa2a6c4a6f2964e9467fe8b76"),
+    "Q4": ("0.6B · Q4量化（v0.3.1）", "v0.3.1-ptq-q4", "26cf9f79991fa38eb766541ee34a964c4521cb5130fd61034dad3302bebd0017"),
     "FourRound": ("0.6B · 扩池四轮 P3（本地导入）", "20261109-local-not-release", "ebd5deee7981d75a9b927fc2fd0b0df404287a3c737702a09580d40d9c9cdedd"),
-    "Q8": ("0.6B · Q8量化（均衡）", "v0.3.1-preview", "2b23c30f658e88ce8b3215e4ea24dacf8898ffca159a7908f61a8942e9e93720"),
+    "Q8": ("0.6B · Q8量化（v0.3.1）", "v0.3.1-preview", "2b23c30f658e88ce8b3215e4ea24dacf8898ffca159a7908f61a8942e9e93720"),
     "Legacy": ("0.6B · LFM解码（历史版）", "v0.2.0-preview", "20e24b0bc7fd0e3b58e31dcb409c07102f9e0ddf33f8e70153f69073271b5f7f"),
 }
 PACKAGE_MODEL_IDS = {
     "FourRound": "research-four-round-expanded-1235",
 }
 LOCAL_ONLY_PACKAGES = {"FourRound"}
-P3_ONLY_PACKAGES = {"Q4", "FourRound"}
+P3_ONLY_PACKAGES = {"S15", "G4", "Q4", "FourRound"}
+P5_ONLY_PACKAGES = {"P5"}
 VOICE_NAMES = {"female": "女声1", "female_2": "女声2", "male": "男声1", "male_2": "男声2"}
 
 
 def available_packages(four_round_enabled=False):
-    return {k: v for k, v in PACKAGES.items() if four_round_enabled or k != "FourRound"}
+    return {k: v for k, v in PACKAGES.items() if four_round_enabled or k not in ("G4", "FourRound")}
 
 
 class Cancelled(Exception):
@@ -118,5 +122,6 @@ def verify_pack(directory, package, progress=lambda text: None, cancel=None):
     voices = tuple(v for v in VOICE_NAMES if f"voices/{v}.f32" in entries)
     if not voices:
         raise ValueError("模型包没有可用音色")
+    variants = ("P5",) if package in P5_ONLY_PACKAGES else ("P3",) if package in P3_ONLY_PACKAGES else ("P3", "P5")
     return ModelPack(root, package, digest, entries[bridge]["sha256"], voices,
-                     ("P3",) if package in P3_ONLY_PACKAGES else ("P3", "P5"), tuple(signatures))
+                     variants, tuple(signatures))

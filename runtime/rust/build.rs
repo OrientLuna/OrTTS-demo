@@ -7,15 +7,23 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=ORTTS_LIB_DIR");
     println!("cargo:rerun-if-env-changed=ORTTS_FRAMEWORK_DIR");
+    println!("cargo:rerun-if-env-changed=ORTTS_ENGINE_PREFIX");
     println!("cargo:rerun-if-env-changed=ORTTS_EMBED_DEV_RPATH");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
-        if let Ok(path) = std::env::var("ORTTS_FRAMEWORK_DIR") {
+        if let Ok(path) = std::env::var("ORTTS_FRAMEWORK_DIR")
+            .or_else(|_| std::env::var("ORTTS_ENGINE_PREFIX"))
+        {
             println!("cargo:rustc-link-search=framework={path}");
         }
         println!("cargo:rustc-link-lib=framework=OrTTS");
         return;
     }
-    if let Ok(path) = std::env::var("ORTTS_LIB_DIR") {
+    let lib_dir = std::env::var("ORTTS_LIB_DIR").ok().or_else(|| {
+        std::env::var("ORTTS_ENGINE_PREFIX")
+            .ok()
+            .map(|p| format!("{p}/lib"))
+    });
+    if let Some(path) = lib_dir {
         println!("cargo:rustc-link-search=native={path}");
         if std::env::var("ORTTS_EMBED_DEV_RPATH").as_deref() == Ok("1")
             && matches!(

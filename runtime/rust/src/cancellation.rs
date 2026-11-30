@@ -313,6 +313,7 @@ impl Task {
     pub fn new() -> Result<Self, Error> {
         Self::with_api(api())
     }
+    #[allow(deprecated)]
     pub(crate) fn with_api(api: Api) -> Result<Self, Error> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let generation = NEXT

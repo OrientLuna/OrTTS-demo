@@ -1,9 +1,14 @@
 # 模型资产
 
-Android内置两个ModelScope清单：
+Android 与桌面端内置 ModelScope `v0.5.0` 归并三档清单（默认 `v0.5-s15` 均衡版，同时完整保留 `v0.3.1` 旧版清单向后兼容）：
 
-- [0.6B v0.3.1-preview](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/v0.3.1-preview/DOWNLOAD_MANIFEST.json)
+- [0.6B v0.5.0 · 均衡版 S15（推荐默认）](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/v0.5.0/variants/v0.5-s15/DOWNLOAD_MANIFEST.json)
+- [0.6B v0.5.0 · 极速版 G4（4 轮几何分组）](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/v0.5.0/variants/v0.5-g4/DOWNLOAD_MANIFEST.json)
+- [0.6B v0.5.0 · 高保真版 P5](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/v0.5.0/variants/v0.5-p5/DOWNLOAD_MANIFEST.json)
+- [0.6B v0.3.1-preview（历史兼容 Q8）](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/v0.3.1-preview/DOWNLOAD_MANIFEST.json)
 - [1.7B v0.3.1-preview](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-1.7B/resolve/v0.3.1-preview/DOWNLOAD_MANIFEST.json)
+
+技术报告（中/英文全文 PDF）同步托管于主仓库 [`docs/`](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/files)。
 
 下载器根据P3/P5选择文件，校验清单和文件SHA；同版本共用权重只保留一份，已安装模型可在尺寸之间切换。四个音色来自各模型自身的说话人向量：0.6B为1024维，1.7B为2048维，不混用。
 
