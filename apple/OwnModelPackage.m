@@ -17,13 +17,29 @@ NSDictionary *OrTTSOwnPackageInfo(NSInteger kind) {
         case OrTTSOwnPackagePTQ:
             revision=@"v0.3.1-ptq-q4"; prefix=@"variants/ptq-q4/"; directory=@"models-ptq-q4";
             hash=@"26cf9f79991fa38eb766541ee34a964c4521cb5130fd61034dad3302bebd0017"; break;
+        case OrTTSOwnPackageS15:
+            revision=@"v0.5.0"; prefix=@"variants/v0.5-s15/"; directory=@"models-v05-s15";
+            hash=@"86291b6f370c60c4703280eed3f596d15bad8ee65dc18074093a87759a74124a"; break;
+        case OrTTSOwnPackageG4:
+            revision=@"v0.5.0"; prefix=@"variants/v0.5-g4/"; directory=@"models-v05-g4";
+            hash=@"46d8330a7586be9d9eb11639d51e902e4d222675bf524bf18f7b10f6540f0fd8"; break;
+        case OrTTSOwnPackageP5:
+            revision=@"v0.5.0"; prefix=@"variants/v0.5-p5/"; directory=@"models-v05-p5";
+            hash=@"75f2b0fd661107836d1b2ef5e80006c4bb4ac8afa2a6c4a6f2964e9467fe8b76"; break;
         case OrTTSOwnPackageFourRound:
             return @{@"id":@"research-four-round-expanded-1235",@"name":@"OrTTS 0.6B · 扩池四轮 P3 · 20261109-local-not-release",@"revision":@"20261109-local-not-release",@"manifest_url":@"",@"manifest_sha256":@"ebd5deee7981d75a9b927fc2fd0b0df404287a3c737702a09580d40d9c9cdedd",@"sha256":@"ebd5deee7981d75a9b927fc2fd0b0df404287a3c737702a09580d40d9c9cdedd",@"directory":@"models-p3-four-round",@"p3_only":@YES,@"supported_variants":@[@"P3"],@"voices":@[@"female",@"male"],@"decoder":@"liquidcodec",@"source":@"local-import"};
         default: return nil;
     }
     NSString *base=[NSString stringWithFormat:@"https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/%@/%@",revision,prefix];
-    NSString *name=kind==OrTTSOwnPackagePTQ?@"OrTTS 0.6B · PTQ Q4":kind==OrTTSOwnPackageLegacy?@"OrTTS 0.6B · 旧LFM":@"OrTTS 0.6B · 标准Q8";
-    return @{@"id":@"OrientLuna/OrTTS-Qwen3-LFM-0.6B",@"name":[name stringByAppendingFormat:@" · %@",revision],@"revision":revision,@"manifest_url":[base stringByAppendingString:@"DOWNLOAD_MANIFEST.json"],@"manifest_sha256":hash,@"sha256":hash,@"directory":directory,@"p3_only":@(kind==OrTTSOwnPackagePTQ),@"supported_variants":kind==OrTTSOwnPackagePTQ?@[@"P3"]:@[@"P3",@"P5"],@"voices":kind==OrTTSOwnPackageLegacy?@[@"female",@"male"]:@[@"female",@"female_2",@"male",@"male_2"],@"decoder":kind==OrTTSOwnPackageLegacy?@"qwen_lfm":@"liquidcodec",@"source":@"builtin"};
+    NSString *name=kind==OrTTSOwnPackageS15?@"OrTTS 0.6B · 均衡版 S15":kind==OrTTSOwnPackageG4?@"OrTTS 0.6B · 极速版 G4":kind==OrTTSOwnPackageP5?@"OrTTS 0.6B · 高保真版 P5":kind==OrTTSOwnPackagePTQ?@"OrTTS 0.6B · PTQ Q4":kind==OrTTSOwnPackageLegacy?@"OrTTS 0.6B · 旧LFM":@"OrTTS 0.6B · 标准Q8";
+    BOOL p3Only=(kind==OrTTSOwnPackagePTQ||kind==OrTTSOwnPackageS15||kind==OrTTSOwnPackageG4);
+    NSArray *variants=kind==OrTTSOwnPackageP5?@[@"P5"]:p3Only?@[@"P3"]:@[@"P3",@"P5"];
+    NSString *schedule=(kind==OrTTSOwnPackageG4||kind==OrTTSOwnPackageFourRound)?@"four_round":@"serial";
+    NSMutableDictionary *out=[@{@"id":@"OrientLuna/OrTTS-Qwen3-LFM-0.6B",@"name":[name stringByAppendingFormat:@" · %@",revision],@"revision":revision,@"manifest_url":[base stringByAppendingString:@"DOWNLOAD_MANIFEST.json"],@"manifest_sha256":hash,@"sha256":hash,@"directory":directory,@"p3_only":@(p3Only),@"supported_variants":variants,@"voices":kind==OrTTSOwnPackageLegacy?@[@"female",@"male"]:@[@"female",@"female_2",@"male",@"male_2"],@"decoder":kind==OrTTSOwnPackageLegacy?@"qwen_lfm":@"liquidcodec",@"schedule":schedule,@"source":@"builtin"} mutableCopy];
+    if(kind==OrTTSOwnPackageS15)out[@"tier"]=@"s15";
+    else if(kind==OrTTSOwnPackageG4)out[@"tier"]=@"g4";
+    else if(kind==OrTTSOwnPackageP5)out[@"tier"]=@"p5";
+    return out;
 }
 
 NSDictionary *OrTTSVerifiedOwnModelManifest(NSData *data, NSDictionary *info) {
@@ -39,15 +55,15 @@ NSDictionary *OrTTSVerifiedOwnModelManifest(NSData *data, NSDictionary *info) {
 
 BOOL OrTTSOwnPackageSupportsVariant(NSInteger kind, NSString *variant) {
     NSDictionary *info=OrTTSOwnPackageInfo(kind);
-    return info && ([variant isEqual:@"P3"] || ([variant isEqual:@"P5"] && ![info[@"p3_only"] boolValue]));
+    return info && [info[@"supported_variants"] containsObject:variant];
 }
 
 NSDictionary *OrTTSVerifiedOwnManifest(NSData *data, NSInteger kind) { return OrTTSVerifiedOwnModelManifest(data,OrTTSOwnPackageInfo(kind)); }
 NSArray *OrTTSBuiltInOwnModels(void) {
 #if ORTTS_WITH_P3_FOUR_ROUND
-    return @[OrTTSOwnPackageInfo(0),OrTTSOwnPackageInfo(1),OrTTSOwnPackageInfo(2),OrTTSOwnPackageInfo(3)];
+    return @[OrTTSOwnPackageInfo(OrTTSOwnPackageS15),OrTTSOwnPackageInfo(OrTTSOwnPackageG4),OrTTSOwnPackageInfo(OrTTSOwnPackageP5),OrTTSOwnPackageInfo(OrTTSOwnPackageQ8),OrTTSOwnPackageInfo(OrTTSOwnPackageLegacy),OrTTSOwnPackageInfo(OrTTSOwnPackagePTQ),OrTTSOwnPackageInfo(OrTTSOwnPackageFourRound)];
 #else
-    return @[OrTTSOwnPackageInfo(0),OrTTSOwnPackageInfo(1),OrTTSOwnPackageInfo(2)];
+    return @[OrTTSOwnPackageInfo(OrTTSOwnPackageS15),OrTTSOwnPackageInfo(OrTTSOwnPackageG4),OrTTSOwnPackageInfo(OrTTSOwnPackageP5),OrTTSOwnPackageInfo(OrTTSOwnPackageQ8),OrTTSOwnPackageInfo(OrTTSOwnPackageLegacy),OrTTSOwnPackageInfo(OrTTSOwnPackagePTQ)];
 #endif
 }
 NSString *OrTTSOwnModelDirectory(NSDictionary *entry) {

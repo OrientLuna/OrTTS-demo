@@ -1,4 +1,5 @@
 #import "DownloadChannels.h"
+#import "AppLang.h"
 #import "ModelDownloadUI.h"
 #import "SpeechDemo.h"
 #import <mach/mach.h>
@@ -12,6 +13,60 @@ extern int ortts_asr_lite_native_test(int argc,char**argv);
 #import <AVFoundation/AVFoundation.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <dlfcn.h>
+
+typedef struct {
+    ortts_status (*tts_create)(const ortts_speech_config*, ortts_tts**);
+    ortts_status (*tts_synthesize)(ortts_tts*, const ortts_tts_request*, ortts_speech_pcm_callback, void*, ortts_speech_audio**);
+    void (*tts_cancel)(ortts_tts*);
+    void (*tts_free)(ortts_tts*);
+    const float *(*speech_audio_samples)(const ortts_speech_audio*);
+    size_t (*speech_audio_frames)(const ortts_speech_audio*);
+    int32_t (*speech_audio_sample_rate)(const ortts_speech_audio*);
+    ortts_status (*speech_audio_metrics)(const ortts_speech_audio*, ortts_metrics*);
+    void (*speech_audio_free)(ortts_speech_audio*);
+    ortts_status (*asr_create)(const ortts_speech_config*, ortts_asr**);
+    ortts_status (*asr_accept)(ortts_asr*, const float*, size_t);
+    ortts_status (*asr_finish)(ortts_asr*, const char*, ortts_transcript**);
+    void (*asr_cancel)(ortts_asr*);
+    void (*asr_free)(ortts_asr*);
+    const char *(*transcript_text)(const ortts_transcript*);
+    void (*transcript_free)(ortts_transcript*);
+    ortts_status (*asr_stream_create)(const ortts_speech_config*, const ortts_asr_stream_config*, ortts_asr_stream**);
+    ortts_status (*asr_stream_accept)(ortts_asr_stream*, const float*, size_t, ortts_asr_stream_callback, void*);
+    ortts_status (*asr_stream_finish)(ortts_asr_stream*, ortts_asr_stream_callback, void*);
+    void (*asr_stream_cancel)(ortts_asr_stream*);
+    void (*asr_stream_free)(ortts_asr_stream*);
+} OrTTSSpeechAPI;
+
+static const OrTTSSpeechAPI *SpeechAPI(void) {
+    static OrTTSSpeechAPI api;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        api.tts_create = dlsym(RTLD_DEFAULT, "ortts_tts_create");
+        api.tts_synthesize = dlsym(RTLD_DEFAULT, "ortts_tts_synthesize");
+        api.tts_cancel = dlsym(RTLD_DEFAULT, "ortts_tts_cancel");
+        api.tts_free = dlsym(RTLD_DEFAULT, "ortts_tts_free");
+        api.speech_audio_samples = dlsym(RTLD_DEFAULT, "ortts_speech_audio_samples");
+        api.speech_audio_frames = dlsym(RTLD_DEFAULT, "ortts_speech_audio_frames");
+        api.speech_audio_sample_rate = dlsym(RTLD_DEFAULT, "ortts_speech_audio_sample_rate");
+        api.speech_audio_metrics = dlsym(RTLD_DEFAULT, "ortts_speech_audio_metrics");
+        api.speech_audio_free = dlsym(RTLD_DEFAULT, "ortts_speech_audio_free");
+        api.asr_create = dlsym(RTLD_DEFAULT, "ortts_asr_create");
+        api.asr_accept = dlsym(RTLD_DEFAULT, "ortts_asr_accept");
+        api.asr_finish = dlsym(RTLD_DEFAULT, "ortts_asr_finish");
+        api.asr_cancel = dlsym(RTLD_DEFAULT, "ortts_asr_cancel");
+        api.asr_free = dlsym(RTLD_DEFAULT, "ortts_asr_free");
+        api.transcript_text = dlsym(RTLD_DEFAULT, "ortts_transcript_text");
+        api.transcript_free = dlsym(RTLD_DEFAULT, "ortts_transcript_free");
+        api.asr_stream_create = dlsym(RTLD_DEFAULT, "ortts_asr_stream_create");
+        api.asr_stream_accept = dlsym(RTLD_DEFAULT, "ortts_asr_stream_accept");
+        api.asr_stream_finish = dlsym(RTLD_DEFAULT, "ortts_asr_stream_finish");
+        api.asr_stream_cancel = dlsym(RTLD_DEFAULT, "ortts_asr_stream_cancel");
+        api.asr_stream_free = dlsym(RTLD_DEFAULT, "ortts_asr_stream_free");
+    });
+    return &api;
+}
 
 static NSURL *SpeechRoot(void) { return [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"speech-models"]; }
 static NSError *SpeechError(NSString *message) { return [NSError errorWithDomain:@"OrTTSSpeechDemo" code:1 userInfo:@{NSLocalizedDescriptionKey:message ?: @"操作失败"}]; }
@@ -96,7 +151,7 @@ static void OrTTSSpeechStyleSecondary(UIButton *b, UIColor *tint) {
 - (void)working:(BOOL)value {
     self.busy=value;for(UIControl*c in @[self.task,self.modelButton,self.voiceButton,self.channelButton,self.downloadButton,self.modelImportButton,self.importButton,self.lastAudioButton])c.enabled=!value;
     self.input.editable=!value;self.primaryButton.enabled=!value||self.recording;
-    [self.primaryButton setTitle:self.recording?@"结束录音并识别":self.task.selectedSegmentIndex==0?@"合成并播放":@"开始录音识别" forState:UIControlStateNormal];self.stopButton.enabled=value||self.playback.active;
+    [self.primaryButton setTitle:self.recording?OrTTSText(@"结束录音并识别",@"Stop & Transcribe"):self.task.selectedSegmentIndex==0?OrTTSText(@"合成并播放",@"Synthesize & Play"):OrTTSText(@"开始录音识别",@"Start Recording") forState:UIControlStateNormal];self.stopButton.enabled=value||self.playback.active;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];_nativeLock=[NSLock new];_captureLock=[NSLock new];_captureSlots=dispatch_semaphore_create(8);_finals=[NSMutableDictionary new];self.view.backgroundColor=UIColor.systemGroupedBackgroundColor;
@@ -107,40 +162,44 @@ static void OrTTSSpeechStyleSecondary(UIButton *b, UIColor *tint) {
     if(streamCatalog){NSData*streamData=[NSData dataWithContentsOfURL:streamCatalog];NSDictionary*streamDocument=streamData?[NSJSONSerialization JSONObjectWithData:streamData options:0 error:nil]:nil;if([streamDocument[@"schema"] isEqual:@"ortts-speech-catalog-v1"])self.catalog=[self.catalog arrayByAddingObjectsFromArray:streamDocument[@"models"] ?: @[]];}
     UIScrollView*scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;scroll.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;[self.view addSubview:scroll];UIStackView*stack=[UIStackView new];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;[scroll addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[[scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],[scroll.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor],[scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],[scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],[stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:20],[stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-20],[stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:20],[stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-20],[stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40]]];
-    UILabel*title=[UILabel new];title.text=self.initialTask==1?@"语音识别":@"其他语音合成";title.font=[UIFont systemFontOfSize:28 weight:UIFontWeightBold];[stack addArrangedSubview:title];
-    UILabel*purpose=[UILabel new];purpose.text=self.initialTask==1?@"录音或导入音频，转换为文字。":@"输入文字，使用其他开源模型合成语音。";purpose.numberOfLines=0;purpose.textColor=UIColor.secondaryLabelColor;purpose.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
-    self.task=[[UISegmentedControl alloc]initWithItems:@[@"文字转语音",@"语音转文字"]];self.task.selectedSegmentIndex=self.initialTask;self.task.hidden=YES;[self.task addTarget:self action:@selector(changeTask) forControlEvents:UIControlEventValueChanged];[stack addArrangedSubview:self.task];
-    self.modelButton=[self button:@"选择模型" action:nil];self.modelButton.showsMenuAsPrimaryAction=YES;[stack addArrangedSubview:self.modelButton];
-    self.voiceButton=[self button:@"选择音色" action:nil];self.voiceButton.showsMenuAsPrimaryAction=YES;[stack addArrangedSubview:self.voiceButton];
+    UILabel*title=[UILabel new];title.text=self.initialTask==1?OrTTSText(@"语音识别",@"Speech Recognition"):OrTTSText(@"其他语音合成",@"Other TTS Models");title.font=[UIFont systemFontOfSize:28 weight:UIFontWeightBold];[stack addArrangedSubview:title];
+    UILabel*purpose=[UILabel new];purpose.text=self.initialTask==1?OrTTSText(@"录音或导入音频，转换为文字。",@"Record or import audio to transcribe."):OrTTSText(@"输入文字，使用其他开源模型合成语音。",@"Enter text to synthesize with third-party open models.");purpose.numberOfLines=0;purpose.textColor=UIColor.secondaryLabelColor;purpose.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    self.task=[[UISegmentedControl alloc]initWithItems:@[OrTTSText(@"文字转语音",@"TTS"),OrTTSText(@"语音转文字",@"ASR")]];self.task.selectedSegmentIndex=self.initialTask;self.task.hidden=YES;[self.task addTarget:self action:@selector(changeTask) forControlEvents:UIControlEventValueChanged];[stack addArrangedSubview:self.task];
+    self.modelButton=[self button:OrTTSText(@"选择模型",@"Select Model") action:nil];self.modelButton.showsMenuAsPrimaryAction=YES;[stack addArrangedSubview:self.modelButton];
+    self.voiceButton=[self button:OrTTSText(@"选择音色",@"Select Voice") action:nil];self.voiceButton.showsMenuAsPrimaryAction=YES;[stack addArrangedSubview:self.voiceButton];
     self.information=[UILabel new];self.information.numberOfLines=0;self.information.textColor=UIColor.secondaryLabelColor;self.information.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];[stack addArrangedSubview:self.information];
-    [stack addArrangedSubview:[self button:@"模型许可与来源" action:@selector(openLicense)]];
+    [stack addArrangedSubview:[self button:OrTTSText(@"模型许可与来源",@"Licenses & Sources") action:@selector(openLicense)]];
     self.channelButton=OrTTSDownloadChannelButton(self);OrTTSSpeechStyleSecondary(self.channelButton,nil);[self.channelButton.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;[stack addArrangedSubview:self.channelButton];
-    self.downloadButton=[self button:@"下载 / 检查所选模型" action:@selector(downloadModel)];[stack addArrangedSubview:self.downloadButton];
-    self.modelImportButton=[self button:@"导入所选模型文件夹" action:@selector(importModels)];[stack addArrangedSubview:self.modelImportButton];
+    self.downloadButton=[self button:OrTTSText(@"下载 / 检查所选模型",@"Download / Verify") action:@selector(downloadModel)];[stack addArrangedSubview:self.downloadButton];
+    self.modelImportButton=[self button:OrTTSText(@"导入所选模型文件夹",@"Import Model Folder") action:@selector(importModels)];[stack addArrangedSubview:self.modelImportButton];
     self.input=[UITextView new];self.input.text=@"Hello, welcome to local speech synthesis.";self.input.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];self.input.backgroundColor=UIColor.tertiarySystemGroupedBackgroundColor;self.input.layer.cornerRadius=12;self.input.textContainerInset=UIEdgeInsetsMake(12,12,12,12);NSLayoutConstraint*inputHeight=[self.input.heightAnchor constraintEqualToConstant:110];inputHeight.priority=999;inputHeight.active=YES;[stack addArrangedSubview:self.input];
-    UIToolbar*bar=[UIToolbar new];[bar sizeToFit];bar.items=@[[[UIBarButtonItem alloc]initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],[[UIBarButtonItem alloc]initWithTitle:@"完成" style:UIBarButtonItemStyleDone target:self action:@selector(dismissKeyboard)]];self.input.inputAccessoryView=bar;
+    UIToolbar*bar=[UIToolbar new];[bar sizeToFit];bar.items=@[[[UIBarButtonItem alloc]initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],[[UIBarButtonItem alloc]initWithTitle:OrTTSText(@"完成",@"Done") style:UIBarButtonItemStyleDone target:self action:@selector(dismissKeyboard)]];self.input.inputAccessoryView=bar;
     UITapGestureRecognizer*tap=[[UITapGestureRecognizer alloc]initWithTarget:self action:@selector(dismissKeyboard)];tap.cancelsTouchesInView=NO;tap.delegate=self;[self.view addGestureRecognizer:tap];
-    self.primaryButton=[self button:@"合成并播放" action:@selector(primary)];UIButtonConfiguration*primaryCfg=UIButtonConfiguration.filledButtonConfiguration;primaryCfg.cornerStyle=UIButtonConfigurationCornerStyleLarge;self.primaryButton.configuration=primaryCfg;[self.primaryButton.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;[stack addArrangedSubview:self.primaryButton];
-    self.importButton=[self button:@"导入音频识别（最多60秒）" action:@selector(importAudio)];[stack addArrangedSubview:self.importButton];
-    self.lastAudioButton=[self button:@"识别上次合成" action:@selector(recognizeLast)];[stack addArrangedSubview:self.lastAudioButton];
-    self.stopButton=[self button:@"取消当前任务" action:@selector(cancel)];OrTTSSpeechStyleSecondary(self.stopButton,UIColor.systemRedColor);[stack addArrangedSubview:self.stopButton];[stack addArrangedSubview:[self button:@"重播上次合成" action:@selector(replay)]];
+    self.primaryButton=[self button:OrTTSText(@"合成并播放",@"Synthesize & Play") action:@selector(primary)];UIButtonConfiguration*primaryCfg=UIButtonConfiguration.filledButtonConfiguration;primaryCfg.cornerStyle=UIButtonConfigurationCornerStyleLarge;self.primaryButton.configuration=primaryCfg;[self.primaryButton.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;[stack addArrangedSubview:self.primaryButton];
+    self.importButton=[self button:OrTTSText(@"导入音频识别（最多60秒）",@"Import Audio (<=60s)") action:@selector(importAudio)];[stack addArrangedSubview:self.importButton];
+    self.lastAudioButton=[self button:OrTTSText(@"识别上次合成",@"Transcribe Last TTS") action:@selector(recognizeLast)];[stack addArrangedSubview:self.lastAudioButton];
+    self.stopButton=[self button:OrTTSText(@"取消当前任务",@"Cancel") action:@selector(cancel)];OrTTSSpeechStyleSecondary(self.stopButton,UIColor.systemRedColor);[stack addArrangedSubview:self.stopButton];[stack addArrangedSubview:[self button:OrTTSText(@"重播上次合成",@"Replay Last") action:@selector(replay)]];
     self.result=[UITextView new];self.result.editable=NO;self.result.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];self.result.backgroundColor=UIColor.tertiarySystemGroupedBackgroundColor;self.result.layer.cornerRadius=12;self.result.textContainerInset=UIEdgeInsetsMake(12,12,12,12);NSLayoutConstraint*resultHeight=[self.result.heightAnchor constraintEqualToConstant:130];resultHeight.priority=999;resultHeight.active=YES;[stack addArrangedSubview:self.result];
     self.status=[UILabel new];self.status.numberOfLines=0;self.status.textColor=UIColor.secondaryLabelColor;self.status.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];[stack addArrangedSubview:self.status];[self changeTask];[self working:NO];
     // Keep the action and recognition result above secondary source/settings.
     for(UIView*v in stack.arrangedSubviews.copy){[stack removeArrangedSubview:v];[v removeFromSuperview];}
     stack.spacing=12;
-    UIStackView*header=[[UIStackView alloc]initWithArrangedSubviews:@[title,purpose]];header.axis=UILayoutConstraintAxisVertical;header.spacing=4;
+    UIStackView*titleCol=[[UIStackView alloc]initWithArrangedSubviews:@[title,purpose]];titleCol.axis=UILayoutConstraintAxisVertical;titleCol.spacing=4;
+    UIButton*langBtn=[self button:OrTTSText(@"EN",@"中文") action:@selector(toggleLanguage)];
+    [langBtn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [langBtn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView*header=[[UIStackView alloc]initWithArrangedSubviews:@[titleCol,langBtn]];header.axis=UILayoutConstraintAxisHorizontal;header.alignment=UIStackViewAlignmentCenter;header.spacing=10;
     UIStackView*selection=[[UIStackView alloc]initWithArrangedSubviews:@[self.modelButton,self.voiceButton]];selection.spacing=8;selection.distribution=UIStackViewDistributionFillProportionally;
-    [self.downloadButton setTitle:@"下载 / 检查模型" forState:UIControlStateNormal];[self.modelImportButton setTitle:@"导入模型" forState:UIControlStateNormal];
+    [self.downloadButton setTitle:OrTTSText(@"下载 / 检查模型",@"Download / Verify") forState:UIControlStateNormal];[self.modelImportButton setTitle:OrTTSText(@"导入模型",@"Import Model") forState:UIControlStateNormal];
     UIStackView*models=[[UIStackView alloc]initWithArrangedSubviews:@[self.downloadButton,self.modelImportButton]];models.spacing=8;models.distribution=UIStackViewDistributionFillEqually;
     UIView*modelCard=OrTTSSpeechCard(@[selection,self.information,self.channelButton,models]);
     UIView*editorCard=OrTTSSpeechCard(@[self.initialTask==1?self.result:self.input]);
     UIStackView*audio=[[UIStackView alloc]initWithArrangedSubviews:@[self.importButton,self.lastAudioButton]];audio.spacing=8;audio.distribution=UIStackViewDistributionFillEqually;self.audioActions=audio;audio.hidden=self.task.selectedSegmentIndex==0;
-    UIButton*replay=[self button:@"重播上次合成" action:@selector(replay)];replay.hidden=self.initialTask==1;
+    UIButton*replay=[self button:OrTTSText(@"重播上次合成",@"Replay Last") action:@selector(replay)];replay.hidden=self.initialTask==1;
     UIStackView*playback=[[UIStackView alloc]initWithArrangedSubviews:@[self.stopButton,replay]];playback.spacing=8;playback.distribution=UIStackViewDistributionFillEqually;
-    UIButton*licenseButton=[self button:@"模型许可与来源" action:@selector(openLicense)];licenseButton.configuration=UIButtonConfiguration.plainButtonConfiguration;
+    UIButton*licenseButton=[self button:OrTTSText(@"模型许可与来源",@"Licenses & Sources") action:@selector(openLicense)];licenseButton.configuration=UIButtonConfiguration.plainButtonConfiguration;
     for(UIView*v in @[header,self.task,modelCard,editorCard,self.primaryButton,audio,self.status,playback,licenseButton])[stack addArrangedSubview:v];
-    self.status.text=@"下载或导入模型后即可开始。";
+    self.status.text=OrTTSText(@"下载或导入模型后即可开始。",@"Download or import a model to get started.");
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(interrupted:) name:UIApplicationWillResignActiveNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil];
 #if ORTTS_INTERACTION_QA
@@ -150,6 +209,10 @@ static void OrTTSSpeechStyleSecondary(UIButton *b, UIColor *tint) {
     NSArray*args=NSProcessInfo.processInfo.arguments;_benchmarkNoPlayback=[args containsObject:@"--speech-no-playback"];
     if([args containsObject:@"--speech-smoke"])UIApplication.sharedApplication.idleTimerDisabled=YES;
     if([args containsObject:@"--speech-smoke"])dispatch_async(dispatch_get_main_queue(),^{if(self.tabBarController.selectedViewController==self)[self smoke];});
+}
+- (void)toggleLanguage {
+    if (self.busy) { self.status.text = OrTTSText(@"请等待当前任务完成", @"Please wait for current task to finish"); return; }
+    OrTTSToggleLanguage();
 }
 - (void)dismissKeyboard{[self.view endEditing:YES];}
 - (BOOL)gestureRecognizer:(UIGestureRecognizer*)gesture shouldReceiveTouch:(UITouch*)touch{for(UIView*v=touch.view;v;v=v.superview)if(v==self.input||v==self.result)return NO;return YES;}
@@ -188,7 +251,15 @@ static void OrTTSSpeechStyleSecondary(UIButton *b, UIColor *tint) {
 - (void)stopASRMetrics {dispatch_source_t timer;@synchronized(self){timer=_asrSampler;if(timer)[self sampleASRMemory];_asrSampler=nil;++_asrMetricEpoch;}if(timer)dispatch_source_cancel(timer);}
 - (void)cleanup {
     [self stopASRMetrics];
-    ++_ttsEpoch;_ttsCacheKey=nil;[_nativeLock lock];ortts_tts_free(_tts);_tts=NULL;ortts_asr_free(_asr);_asr=NULL;ortts_asr_stream_free(_incremental);_incremental=NULL;[_nativeLock unlock];self.converter=nil;
+    const OrTTSSpeechAPI *api = SpeechAPI();
+    ++_ttsEpoch;_ttsCacheKey=nil;[_nativeLock lock];
+    if (_tts && api->tts_free) api->tts_free(_tts);
+    _tts=NULL;
+    if (_asr && api->asr_free) api->asr_free(_asr);
+    _asr=NULL;
+    if (_incremental && api->asr_stream_free) api->asr_stream_free(_incremental);
+    _incremental=NULL;
+    [_nativeLock unlock];self.converter=nil;
 }
 - (void)done:(NSString*)message {dispatch_async(dispatch_get_main_queue(),^{[self working:NO];self.status.text=message ?: @"完成";NSLog(@"SpeechDemo done: %@",self.status.text);
     if([NSProcessInfo.processInfo.arguments containsObject:@"--speech-smoke"]){NSDictionary*report=@{@"run_id":[self argument:@"--speech-run-id" fallback:@"smoke"],@"ok":@([message hasPrefix:@"完成"]||[message hasPrefix:@"识别完成"]||[message hasPrefix:@"模型已就绪"]),@"status":self.status.text,@"text":self.result.text ?: @"",@"model":self.selected[@"id"] ?: @"",@"input_frames":@(self->_frames)};NSMutableDictionary*details=[report mutableCopy];details[@"engine_reused"]=@(self->_reusedTts);details[@"api_ms"]=@(self->_lastApiMs);details[@"audio_s"]=@(self->_lastAudioSeconds);if([[self argument:@"--speech-smoke" fallback:@""]isEqual:@"asr"]){details[@"asr_load_ms"]=@(self->_asrLoadMs);details[@"native_api_ms"]=@(self->_asrApiMs);details[@"audio_s"]=@(self->_frames/16000.0);details[@"api_ms"]=@(self->_asrApiMs);details[@"rtf"]=self->_frames?@(self->_asrApiMs/1000/(self->_frames/16000.0)):(id)NSNull.null;details[@"peak_phys_footprint_bytes"]=@(self->_asrPeakBytes);details[@"memory_sampling_ms"]=@20;details[@"threads"]=@2;details[@"timing_scope"]=@"accelerated-file-input; load includes SHA verification; API excludes loading/conversion";details[@"hardware"]=({char h[128]={0};size_t n=sizeof(h);sysctlbyname("hw.machine",h,&n,NULL,0);[NSString stringWithUTF8String:h]?:@"unknown";});details[@"ram_bytes"]=@(NSProcessInfo.processInfo.physicalMemory);details[@"os_version"]=UIDevice.currentDevice.systemVersion;NSURL*identity=[NSBundle.mainBundle URLForResource:@"ASRBenchmarkIdentity" withExtension:@"json"];NSData*bytes=identity?[NSData dataWithContentsOfURL:identity]:nil;details[@"runtime_identity"]=bytes?[NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil]:@{};}if(self->_smokeRuns){[self->_smokeRuns addObject:details];NSString*scenario=[self argument:@"--speech-scenario" fallback:@""];if(([report[@"ok"] boolValue]||[scenario isEqual:@"cancel"])&&self->_smokeRemaining>1){--self->_smokeRemaining;
@@ -279,21 +350,35 @@ if([scenario isEqual:@"ttl"])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,31*N
     NSString*text=[self.input.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(!text.length||text.length>500){self.status.text=@"请输入1–500字符；Kokoro 中文音色支持中文。";return;}
     NSDictionary*model=self.selected;NSString*voice=self.voice;[self.voiceButton setTitle:voice ?: @"默认" forState:UIControlStateNormal];self.cancelled=NO;[self.player stop];[self.playback stop];[self working:YES];[self message:@"正在校验并加载模型…"];
     dispatch_async(OrTTSDemoQueue(),^{OrTTSPerformWithStack(^{NSError*error=nil;ortts_speech_audio*audio=NULL;
+        const OrTTSSpeechAPI *api = SpeechAPI();
+        if (!api->tts_create || !api->tts_synthesize || !api->speech_audio_samples || !api->speech_audio_frames || !api->speech_audio_sample_rate || !api->speech_audio_metrics || !api->speech_audio_free) {
+            [self done:@"当前引擎未内置该扩展语音模块"];
+            return;
+        }
         ortts_speech_config c={0};c.struct_size=sizeof(c);c.family=[model[@"family"] UTF8String];c.model_path=SpeechAsset(model[@"model_path"]).path.UTF8String;c.threads=4;c.streaming=![model[@"family"] isEqual:@"piper_tts"]&&![model[@"family"] isEqual:@"kitten_tts"];NSString*g2p=[NSBundle.mainBundle pathForResource:@"espeak-ng" ofType:@"framework" inDirectory:@"Frameworks"];NSString*lib=[g2p stringByAppendingPathComponent:@"espeak-ng"];NSString*data=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"espeak-ng-data"];if([model[@"external_espeak"] boolValue]){c.espeak_library=lib.UTF8String;c.espeak_data=data.UTF8String;}
         NSString*key=[NSString stringWithFormat:@"%@|%@|%d",model[@"id"],[self identity:model],c.streaming];self->_reusedTts=self->_tts&&[self->_ttsCacheKey isEqual:key];++self->_ttsEpoch;
-        if(!self->_reusedTts){[self cleanup];if(![self verify:model error:&error]){[self done:error.localizedDescription];return;}ortts_tts*created=NULL;if(!SpeechCheck(ortts_tts_create(&c,&created),&error)){[self done:error.localizedDescription];return;}[self->_nativeLock lock];self->_tts=created;self->_ttsCacheKey=key;[self->_nativeLock unlock];}ortts_tts*engine=self->_tts;
+        if(!self->_reusedTts){[self cleanup];if(![self verify:model error:&error]){[self done:error.localizedDescription];return;}ortts_tts*created=NULL;if(!SpeechCheck(api->tts_create(&c,&created),&error)){[self done:error.localizedDescription];return;}[self->_nativeLock lock];self->_tts=created;self->_ttsCacheKey=key;[self->_nativeLock unlock];}ortts_tts*engine=self->_tts;
         __block NSError*playError=nil;dispatch_sync(dispatch_get_main_queue(),^{if(self->_benchmarkNoPlayback)return;if(!self.playback)self.playback=[StreamPlayback new];__weak SpeechDemo*weakSelf=self;self.playback.completion=^{weakSelf.stopButton.enabled=weakSelf.busy;};[self.playback prepareRate:[model[@"family"] isEqual:@"piper_tts"]?22050:24000 error:&playError];});
         ortts_tts_request r={0};r.struct_size=sizeof(r);r.text=text.UTF8String;r.language=[voice hasPrefix:@"z"]?"zh":"en";r.voice_id=[model[@"family"] isEqual:@"piper_tts"]?NULL:voice.UTF8String;r.seed_set=1;r.seed=42;
-        if(self.cancelled)error=SpeechError(@"已停止");else if(playError)error=playError;else SpeechCheck(ortts_tts_synthesize(engine,&r,c.streaming?DemoSpeechPCM:NULL,(__bridge void*)self,&audio),&error);
-        NSString*summary=nil;self->_lastApiMs=0;self->_lastAudioSeconds=0;if(!error&&audio){if(!c.streaming)DemoSpeechPCM((__bridge void*)self,ortts_speech_audio_samples(audio),ortts_speech_audio_frames(audio),ortts_speech_audio_sample_rate(audio),1);int rate=ortts_speech_audio_sample_rate(audio);size_t n=ortts_speech_audio_frames(audio);ortts_metrics metrics={0};ortts_speech_audio_metrics(audio,&metrics);self->_lastApiMs=metrics.api_ms;self->_lastAudioSeconds=(double)n/rate;AVAudioFormat*format=[[AVAudioFormat alloc]initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:rate channels:1 interleaved:NO];AVAudioPCMBuffer*buffer=[[AVAudioPCMBuffer alloc]initWithPCMFormat:format frameCapacity:(AVAudioFrameCount)n];buffer.frameLength=(AVAudioFrameCount)n;memcpy(buffer.floatChannelData[0],ortts_speech_audio_samples(audio),n*sizeof(float));NSURL*file=[[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"speech-last.caf"];AVAudioFile*output=[[AVAudioFile alloc]initForWriting:file settings:format.settings error:&error];if(output)[output writeFromBuffer:buffer error:&error];if(!error)[NSUserDefaults.standardUserDefaults setObject:@"speech-last.caf" forKey:@"ortts.lastTts"];summary=[NSString stringWithFormat:@"完成 · %.2fs · 接口RTF %.3f · %@",(double)n/rate,metrics.api_ms/(1000.0*n/rate),self->_reusedTts?@"复用引擎":@"首次构图"];}
-        ortts_speech_audio_free(audio);if(error||self.cancelled)[self cleanup];else{NSUInteger ticket=self->_ttsEpoch;dispatch_after(dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC),OrTTSDemoQueue(),^{if(self->_ttsEpoch==ticket)[self cleanup];});}dispatch_async(dispatch_get_main_queue(),^{if(!error&&!self.cancelled)[self.playback finish];else[self.playback stop];});[self done:self.cancelled?@"已停止":error.localizedDescription ?: summary];
+        if(self.cancelled)error=SpeechError(@"已停止");else if(playError)error=playError;else SpeechCheck(api->tts_synthesize(engine,&r,c.streaming?DemoSpeechPCM:NULL,(__bridge void*)self,&audio),&error);
+        NSString*summary=nil;self->_lastApiMs=0;self->_lastAudioSeconds=0;if(!error&&audio){if(!c.streaming)DemoSpeechPCM((__bridge void*)self,api->speech_audio_samples(audio),api->speech_audio_frames(audio),api->speech_audio_sample_rate(audio),1);int rate=api->speech_audio_sample_rate(audio);size_t n=api->speech_audio_frames(audio);ortts_metrics metrics={0};api->speech_audio_metrics(audio,&metrics);self->_lastApiMs=metrics.api_ms;self->_lastAudioSeconds=(double)n/rate;AVAudioFormat*format=[[AVAudioFormat alloc]initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:rate channels:1 interleaved:NO];AVAudioPCMBuffer*buffer=[[AVAudioPCMBuffer alloc]initWithPCMFormat:format frameCapacity:(AVAudioFrameCount)n];buffer.frameLength=(AVAudioFrameCount)n;memcpy(buffer.floatChannelData[0],api->speech_audio_samples(audio),n*sizeof(float));NSURL*file=[[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"speech-last.caf"];AVAudioFile*output=[[AVAudioFile alloc]initForWriting:file settings:format.settings error:&error];if(output)[output writeFromBuffer:buffer error:&error];if(!error)[NSUserDefaults.standardUserDefaults setObject:@"speech-last.caf" forKey:@"ortts.lastTts"];summary=[NSString stringWithFormat:@"完成 · %.2fs · 接口RTF %.3f · %@",(double)n/rate,metrics.api_ms/(1000.0*n/rate),self->_reusedTts?@"复用引擎":@"首次构图"];}
+        if (audio) api->speech_audio_free(audio);
+        if(error||self.cancelled)[self cleanup];else{NSUInteger ticket=self->_ttsEpoch;dispatch_after(dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC),OrTTSDemoQueue(),^{if(self->_ttsEpoch==ticket)[self cleanup];});}dispatch_async(dispatch_get_main_queue(),^{if(!error&&!self.cancelled)[self.playback finish];else[self.playback stop];});[self done:self.cancelled?@"已停止":error.localizedDescription ?: summary];
     });});
 }
 - (BOOL)openASR:(NSDictionary*)model error:(NSError**)error {
     [self cleanup];[self startASRMetrics];double loadStart=NSProcessInfo.processInfo.systemUptime;
-    if(![self verify:model error:error]){[self stopASRMetrics];return NO;}ortts_speech_config c={0};c.struct_size=sizeof(c);c.family=[model[@"family"] UTF8String];c.model_path=SpeechAsset(model[@"model_path"]).path.UTF8String;c.threads=[NSProcessInfo.processInfo.arguments containsObject:@"--speech-smoke"]?2:4;BOOL incremental=[model[@"family"] isEqual:@"moonshine_asr"]||[model[@"family"] isEqual:@"streaming_paraformer"];c.streaming=incremental;
+    const OrTTSSpeechAPI *api = SpeechAPI();
+    BOOL incremental=[model[@"family"] isEqual:@"moonshine_asr"]||[model[@"family"] isEqual:@"streaming_paraformer"];
+    if ((incremental && (!api->asr_stream_create || !api->asr_stream_accept || !api->asr_stream_finish)) ||
+        (!incremental && (!api->asr_create || !api->asr_accept || !api->asr_finish || !api->transcript_text || !api->transcript_free))) {
+        if (error) *error = SpeechError(@"当前引擎未内置该扩展语音模块");
+        [self stopASRMetrics];
+        return NO;
+    }
+    if(![self verify:model error:error]){[self stopASRMetrics];return NO;}ortts_speech_config c={0};c.struct_size=sizeof(c);c.family=[model[@"family"] UTF8String];c.model_path=SpeechAsset(model[@"model_path"]).path.UTF8String;c.threads=[NSProcessInfo.processInfo.arguments containsObject:@"--speech-smoke"]?2:4;c.streaming=incremental;
     ortts_asr_stream_config streamConfig={sizeof(streamConfig),200,400,15000,0,0.003f};const ortts_asr_stream_config*options=[model[@"family"] isEqual:@"streaming_paraformer"]?&streamConfig:NULL;
-    ortts_asr*offline=NULL;ortts_asr_stream*stream=NULL;BOOL ok=SpeechCheck(incremental?ortts_asr_stream_create(&c,options,&stream):ortts_asr_create(&c,&offline),error);_asrLoadMs=(NSProcessInfo.processInfo.systemUptime-loadStart)*1000;if(!ok){[self stopASRMetrics];return NO;}
+    ortts_asr*offline=NULL;ortts_asr_stream*stream=NULL;BOOL ok=SpeechCheck(incremental?api->asr_stream_create(&c,options,&stream):api->asr_create(&c,&offline),error);_asrLoadMs=(NSProcessInfo.processInfo.systemUptime-loadStart)*1000;if(!ok){[self stopASRMetrics];return NO;}
     [_nativeLock lock];_asr=offline;_incremental=stream;[_nativeLock unlock];_frames=0;[_finals removeAllObjects];dispatch_async(dispatch_get_main_queue(),^{self.result.text=@"";});return YES;
 }
 - (int)receiveText:(const ortts_asr_stream_event*)event {
@@ -306,7 +391,8 @@ if([scenario isEqual:@"ttl"])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,31*N
         [NSThread sleepForTimeInterval:0.25]; // QA pacing only; lets the host background an active file task.
     }
 #endif
-    n=MIN(n,960000-_frames);for(NSUInteger at=0;at<n;at+=1600){NSUInteger take=MIN((NSUInteger)1600,n-at);if(self.cancelled){if(error)*error=SpeechError(@"已停止");return NO;}double apiStart=NSProcessInfo.processInfo.systemUptime;ortts_status status=_incremental?ortts_asr_stream_accept(_incremental,pcm+at,take,DemoSpeechText,(__bridge void*)self):ortts_asr_accept(_asr,pcm+at,take);_asrApiMs+=(NSProcessInfo.processInfo.systemUptime-apiStart)*1000;if(!SpeechCheck(status,error))return NO;_frames+=take;}return YES;
+    const OrTTSSpeechAPI *api = SpeechAPI();
+    n=MIN(n,960000-_frames);for(NSUInteger at=0;at<n;at+=1600){NSUInteger take=MIN((NSUInteger)1600,n-at);if(self.cancelled){if(error)*error=SpeechError(@"已停止");return NO;}double apiStart=NSProcessInfo.processInfo.systemUptime;ortts_status status=_incremental?api->asr_stream_accept(_incremental,pcm+at,take,DemoSpeechText,(__bridge void*)self):api->asr_accept(_asr,pcm+at,take);_asrApiMs+=(NSProcessInfo.processInfo.systemUptime-apiStart)*1000;if(!SpeechCheck(status,error))return NO;_frames+=take;}return YES;
 }
 - (BOOL)convert:(AVAudioPCMBuffer*)buffer ending:(BOOL)ending error:(NSError**)error {
     if(!self.converter)return YES;AVAudioFormat*target=self.converter.outputFormat;AVAudioFrameCount capacity=buffer?(AVAudioFrameCount)ceil(buffer.frameLength*16000.0/buffer.format.sampleRate)+128:512;AVAudioPCMBuffer*output=[[AVAudioPCMBuffer alloc]initWithPCMFormat:target frameCapacity:capacity];__block BOOL consumed=NO;
@@ -314,7 +400,8 @@ if([scenario isEqual:@"ttl"])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,31*N
     if(status==AVAudioConverterOutputStatus_Error)return NO;return output.frameLength?[self acceptPCM:output.floatChannelData[0] count:output.frameLength error:error]:YES;
 }
 - (void)finishASR {
-    NSError*error=nil;if(!self.cancelled&&_frames){[self convert:nil ending:YES error:&error];if(!error){double finishStart=NSProcessInfo.processInfo.systemUptime;if(_incremental)SpeechCheck(ortts_asr_stream_finish(_incremental,DemoSpeechText,(__bridge void*)self),&error);else{ortts_transcript*result=NULL;if(SpeechCheck(ortts_asr_finish(_asr,NULL,&result),&error)){ortts_asr_stream_event e={sizeof(e),ORTTS_ASR_FLUSH,0,0,_frames,1,ortts_transcript_text(result),"auto"};[self receiveText:&e];ortts_transcript_free(result);}}_asrApiMs+=(NSProcessInfo.processInfo.systemUptime-finishStart)*1000;}}
+    const OrTTSSpeechAPI *api = SpeechAPI();
+    NSError*error=nil;if(!self.cancelled&&_frames){[self convert:nil ending:YES error:&error];if(!error){double finishStart=NSProcessInfo.processInfo.systemUptime;if(_incremental)SpeechCheck(api->asr_stream_finish(_incremental,DemoSpeechText,(__bridge void*)self),&error);else{ortts_transcript*result=NULL;if(SpeechCheck(api->asr_finish(_asr,NULL,&result),&error)){ortts_asr_stream_event e={sizeof(e),ORTTS_ASR_FLUSH,0,0,_frames,1,api->transcript_text(result),"auto"};[self receiveText:&e];api->transcript_free(result);}}_asrApiMs+=(NSProcessInfo.processInfo.systemUptime-finishStart)*1000;}}
     NSString*message=self.cancelled?@"已取消":(error.localizedDescription ?: (_frames?[NSString stringWithFormat:@"识别完成 · 输入 %.2fs",_frames/16000.0]:@"未录到有效音频"));[self cleanup];dispatch_async(dispatch_get_main_queue(),^{[AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];});[self done:message];
 }
 - (void)startRecording {
@@ -374,7 +461,14 @@ if([scenario isEqual:@"ttl"])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,31*N
     });
 }
 - (void)replay {if(self.busy)return;[self.playback stop];NSError*error=nil;[AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault options:0 error:&error];[AVAudioSession.sharedInstance setActive:YES error:&error];NSURL*file=[[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"speech-last.caf"];self.player=[[AVAudioPlayer alloc]initWithContentsOfURL:file error:&error];if(![self.player play])self.status.text=error.localizedDescription ?: @"暂无可播放音频";}
-- (void)cancel {self.cancelled=YES;[self.downloadTask cancel];[self.player stop];[self.playback stop];[_nativeLock lock];ortts_tts_cancel(_tts);ortts_asr_cancel(_asr);ortts_asr_stream_cancel(_incremental);[_nativeLock unlock];if(self.recording)[self stopCapture:YES];if(self.busy)[self message:@"正在停止…"];}
+- (void)cancel {
+    const OrTTSSpeechAPI *api = SpeechAPI();
+    self.cancelled=YES;[self.downloadTask cancel];[self.player stop];[self.playback stop];[_nativeLock lock];
+    if (_tts && api->tts_cancel) api->tts_cancel(_tts);
+    if (_asr && api->asr_cancel) api->asr_cancel(_asr);
+    if (_incremental && api->asr_stream_cancel) api->asr_stream_cancel(_incremental);
+    [_nativeLock unlock];if(self.recording)[self stopCapture:YES];if(self.busy)[self message:@"正在停止…"];
+}
 - (void)viewWillDisappear:(BOOL)animated{[super viewWillDisappear:animated];[self cancel];dispatch_async(OrTTSDemoQueue(),^{[self cleanup];});}
 - (void)interrupted:(NSNotification*)note{
 #if ORTTS_INTERACTION_QA

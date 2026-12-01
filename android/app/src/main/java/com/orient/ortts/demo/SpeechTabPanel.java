@@ -80,7 +80,7 @@ final class SpeechTabPanel {
   root.addView(box);
 
   TextView section = new TextView(activity);
-  section.setText(asr ? "语音识别 · 中文 / 英语" : "其他语音合成 · 第三方开源模型");
+  section.setText(asr ? UiLang.tr(activity, "语音识别 · 中文 / 英语", "ASR · Chinese / English") : UiLang.tr(activity, "其他语音合成 · 第三方开源模型", "Other TTS · Open Models"));
   section.setTextSize(18);
   box.addView(section);
 
@@ -99,13 +99,13 @@ final class SpeechTabPanel {
   info.setTextSize(14);
   box.addView(info);
 
-  download = makeButton("下载 / 检查所选模型", () -> {
+  download = makeButton(UiLang.tr(activity, "下载 / 检查所选模型", "Download / Verify"), () -> {
    JSONObject m = selected();
    if (m != null && !busy) {
     DownloadNetworkPolicy.confirm(activity, allowed -> submit(() -> DownloadNetworkPolicy.run(allowed, () -> store.download(m))));
    }
   });
-  importModel = makeButton("导入所选模型 ZIP", () -> {
+  importModel = makeButton(UiLang.tr(activity, "导入所选模型 ZIP", "Import Model ZIP"), () -> {
    if (!busy) {
     activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE), asr ? 423 : 413);
    }
@@ -116,23 +116,23 @@ final class SpeechTabPanel {
    input = new EditText(activity);
    input.setMinLines(3);
    input.setText("Hello, welcome to local speech synthesis.");
-   input.setHint("按音色语言输入；Kokoro 中文音色支持中文");
+   input.setHint(UiLang.tr(activity, "按音色语言输入；Kokoro 中文音色支持中文", "Enter text matching voice language; Kokoro Chinese voices support Chinese"));
    box.addView(input);
   }
 
-  run = makeButton(asr ? "开始录音识别" : "合成并播放", this::primary);
+  run = makeButton(asr ? UiLang.tr(activity, "开始录音识别", "Start Recording") : UiLang.tr(activity, "合成并播放", "Synthesize & Play"), this::primary);
   run.setBackgroundTintList(ColorStateList.valueOf(0xff2365df));
   run.setTextColor(Color.WHITE);
   box.addView(run);
 
   if (asr) {
-   importAudio = makeButton("导入 WAV 识别（最多60秒）", () -> {
+   importAudio = makeButton(UiLang.tr(activity, "导入 WAV 识别（最多60秒）", "Import Audio (<=60s)"), () -> {
     if (!busy) {
      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("audio/*").addCategory(Intent.CATEGORY_OPENABLE);
      activity.startActivityForResult(i, 422);
     }
    });
-   lastAudio = makeButton("识别上次合成", () -> {
+   lastAudio = makeButton(UiLang.tr(activity, "识别上次合成", "Transcribe Last TTS"), () -> {
     String path = activity.getSharedPreferences("speech", Activity.MODE_PRIVATE)
         .getString("last_tts_audio", new File(activity.getFilesDir(), "speech-last.wav").getPath());
     handleActivityResult(422, Activity.RESULT_OK, new Intent().setData(Uri.fromFile(new File(path))));
@@ -150,13 +150,13 @@ final class SpeechTabPanel {
    result.setTextIsSelectable(true);
    result.setTextSize(18);
    result.setMinHeight((int) (100 * activity.getResources().getDisplayMetrics().density));
-   result.setHint("识别结果显示在这里");
+   result.setHint(UiLang.tr(activity, "识别结果显示在这里", "Transcription appears here"));
    box.addView(result);
-   transferButton = makeButton("用 OrTTS 朗读识别结果", () -> {
+   transferButton = makeButton(UiLang.tr(activity, "用 OrTTS 朗读识别结果", "Speak with OrTTS"), () -> {
     if (busy) return;
     String spoken = String.join("，", finals.values()).trim();
     if (spoken.isEmpty()) {
-     message("请先完成识别");
+     message(UiLang.tr(activity, "请先完成识别", "Complete a transcription first"));
      return;
     }
     releaseCache();
@@ -165,9 +165,9 @@ final class SpeechTabPanel {
    box.addView(transferButton);
   }
 
-  stop = makeButton("取消当前任务", () -> cancel(false));
+  stop = makeButton(UiLang.tr(activity, "取消当前任务", "Cancel"), () -> cancel(false));
   if (!asr) {
-   replayButton = makeButton("重播上次合成", () -> {
+   replayButton = makeButton(UiLang.tr(activity, "重播上次合成", "Replay Last"), () -> {
     if (busy) return;
     File file = new File(activity.getFilesDir(), "speech-last.wav");
     try {
@@ -177,7 +177,7 @@ final class SpeechTabPanel {
      replay.prepare();
      replay.start();
     } catch (Exception e) {
-     message("暂无可播放音频");
+     message(UiLang.tr(activity, "暂无可播放音频", "No audio to replay"));
     }
    });
    box.addView(row(stop, replayButton));
@@ -185,13 +185,13 @@ final class SpeechTabPanel {
    box.addView(stop);
   }
 
-  releaseButton = makeButton("释放语音模型", () -> {
+  releaseButton = makeButton(UiLang.tr(activity, "释放语音模型", "Unload Model"), () -> {
    if (!busy) {
     releaseCache();
-    message("已释放语音模型");
+    message(UiLang.tr(activity, "已释放语音模型", "Speech model unloaded"));
    }
   });
-  creditsButton = makeButton("模型许可与音色来源", this::credits);
+  creditsButton = makeButton(UiLang.tr(activity, "模型许可与音色来源", "Licenses & Sources"), this::credits);
   box.addView(row(releaseButton, creditsButton));
   DownloadSources.addSelector(activity, box);
 

@@ -1,7 +1,9 @@
 // OrTTS CPU offline entry point. Model assets and speaker vectors are external.
 #include "audiocpp.h"
 #include "../runtime/src/inference_defaults.h"
+#include "../runtime/src/language_routing.h"
 #include "../runtime/src/model_pack.h"
+#include "../runtime/src/ptq_lazy_policy.h"
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -39,36 +41,94 @@ int main(int argc,char**argv){try{
   put("--decoder",d.dequant_bundle.empty()?root+"/native/tokenizer-b260k-MIXED_Q4_0.gguf":"");
   put("--base-decoder",d.dequant_bundle.empty()?root+"/native/tokenizer-LFM2.5-Audio-1.5B-Q4_0.gguf":"");
   put("--vocoder",d.dequant_bundle.empty()?root+"/native/vocoder-LFM2.5-Audio-1.5B-Q4_0.gguf":"");
-  auto variant=a.count("--variant")?a.at("--variant"):"P5";if(variant!="P3"&&variant!="P5")throw std::invalid_argument("Invalid predictor variant");
+  put("--threads","4");put("--repeats","1");put("--seed","42");put("--max-tokens","513");
+  if(!fs::exists(a.at("--speaker"))){
+   auto cand=fs::path(root)/"voices"/(a.at("--speaker")+".f32");
+   if(fs::is_regular_file(cand))a["--speaker"]=cand.string();
+  }
+  auto variant=a.count("--variant")?a.at("--variant"):std::string();
+  if(variant.empty()) {
+   variant=fs::exists(fs::path(root)/"P3/predictor")?"P3":"P5";
+   for(auto name:{"model.json","download-manifest.json","DOWNLOAD_MANIFEST.json"}) {
+    auto p=fs::path(root)/name;
+    if(!fs::is_regular_file(p))continue;
+    auto m=ortts::pack::json_io::parse_file(p);
+    if(auto*dv=m.find("default_variant");dv&&dv->is_string()&&(dv->as_string()=="P3"||dv->as_string()=="P5"))variant=dv->as_string();
+    break;
+   }
+  }
+  if(variant!="P3"&&variant!="P5")throw std::invalid_argument("Invalid predictor variant");
+  a["--variant"]=variant;
   if(variant=="P3")put("--p3-source",root+"/P3/predictor");
   ortts::pack::validate_speaker(a.at("--speaker"),ortts::pack::speaker_dimension(root));
  }
+ auto variant=a.count("--variant")?a.at("--variant"):(a.count("--p3-source")?"P3":"P5");
  for(auto k:{"--model","--bridge","--decoder","--base-decoder","--vocoder","--speaker","--manifest-sha","--text","--out","--threads","--seed","--repeats","--max-tokens"})if(!a.count(k))throw std::runtime_error(std::string("missing ")+k);
  int threads=std::stoi(a.at("--threads")),repeats=std::stoi(a.at("--repeats")),max_tokens=std::stoi(a.at("--max-tokens"));if(threads<1||threads>8||repeats<1||repeats>3||max_tokens<1||max_tokens>513)throw std::runtime_error("threads/repeats/max-tokens out of supported range");
  if(a.at("--text").empty()||a.at("--manifest-sha").size()!=64)throw std::runtime_error("empty text/manifest identity");
  fs::path out=a.at("--out");if(fs::exists(out)||!fs::create_directories(out))throw std::runtime_error("output must be a fresh directory");
  auto pack_root=a.count("--pack-root")?fs::path(a.at("--pack-root")):fs::path(a.at("--model")).parent_path().parent_path();
  auto decoder=ortts::pack::resolve(pack_root.string());
+ auto ptq=ortts::ptq::policy(pack_root.string(),variant);
+ auto p3_schedule=ortts::pack::resolve_p3_schedule(pack_root.string(),variant);
+ if(p3_schedule=="four_round"){
+#if ORTTS_WITH_P3_FOUR_ROUND
+  if(variant!="P3"||ortts::pack::speaker_dimension(pack_root.string())!=1024)
+   throw std::invalid_argument("Four-round P3 requires 0.6B P3");
+#else
+  throw std::invalid_argument("极速版 v0.5-g4（schedule=four_round）需要 ortts-engine >= v0.5.0，请升级 v0.5.0 引擎");
+#endif
+ }
+ ortts::ptq::apply(ptq);
  ortts::pack::environment(decoder,[](const char*k,const char*v){if(v)setenv(k,v,1);else unsetenv(k);});
  // Keep the validated CPU lineage; do not inherit experiment overrides.
- for(auto k:{"ORTTS_GROUPED_PREDICTOR_GGUF","ORTTS_GROUPED_PREDICTOR_PACKED","ORTTS_P3_PREDICTOR_SOURCE","ORTTS_P3_NATIVE_SHA256","ORTTS_PRIVATE_NATIVE_BODY_Q4","ORTTS_PREDICTOR_CPU_REPACK","ORTTS_B0_DISABLE_REPACK"})unsetenv(k);
- if(a.count("--p3-source"))setenv("ORTTS_P3_PREDICTOR_SOURCE",a.at("--p3-source").c_str(),1);
- if(a.count("--p3-source")&&fs::exists(fs::path(a.at("--p3-source"))/"predictor.gguf")) {
+ for(auto k:{"ORTTS_GROUPED_PREDICTOR_GGUF","ORTTS_GROUPED_PREDICTOR_PACKED","ORTTS_P3_PREDICTOR_SOURCE","ORTTS_P3_NATIVE_SHA256","ORTTS_P3_SCHEDULE","ORTTS_PRIVATE_NATIVE_BODY_Q4","ORTTS_PREDICTOR_CPU_REPACK","ORTTS_B0_DISABLE_REPACK"})unsetenv(k);
+ if(variant=="P3"&&a.count("--p3-source"))setenv("ORTTS_P3_PREDICTOR_SOURCE",a.at("--p3-source").c_str(),1);
+ if(variant=="P3"&&a.count("--p3-source")&&fs::exists(fs::path(a.at("--p3-source"))/"predictor.gguf")) {
   if(fs::weakly_canonical(a.at("--p3-source"))!=fs::weakly_canonical(pack_root/"P3/predictor"))throw std::invalid_argument("Native P3 must match selected model pack");
   auto sha=ortts::pack::native_predictor_hash(pack_root.string(),"P3");setenv("ORTTS_P3_NATIVE_SHA256",sha.c_str(),1);
+  setenv("ORTTS_P3_SCHEDULE",p3_schedule.c_str(),1);
  }
 
  for(auto kv:ortts::inference::environment_defaults)setenv(kv.first,kv.second,1);setenv("ORTTS_PRIVATE_BASE_DETOK_GGUF",a.at("--base-decoder").c_str(),1);setenv("ORTTS_PRIVATE_BRIDGE_MANIFEST_SHA256",a.at("--manifest-sha").c_str(),1);setenv("ORTTS_EXPORT_GENERATED_CODES_DIR",out.c_str(),1);
  fs::create_directory(out/"tmp");setenv("TMPDIR",(out/"tmp").c_str(),1);check(audiocpp_ortts_trace_file((out/"trace.log").c_str()));
  const auto load_start=std::chrono::steady_clock::now();Handles h;check(audiocpp_registry_create(nullptr,&h.r));audiocpp_model_config mc{"qwen3_tts",nullptr,nullptr,nullptr};check(audiocpp_model_load(h.r,a.at("--model").c_str(),&mc,nullptr,&h.m));h.o=audiocpp_options_create();if(!h.o)throw std::runtime_error("options allocation failed");
  auto option=[&](const char*k,const std::string&v){check(audiocpp_options_set(h.o,k,v.c_str()));};
- option("qwen3_tts.fixed_speaker_f32",a.at("--speaker"));option("qwen3_tts.lfm_b0_bundle",a.at("--bridge"));option("qwen3_tts.lfm_b0_detokenizer_gguf",a.at("--decoder"));option("qwen3_tts.lfm_b0_vocoder_gguf",a.at("--vocoder"));
+ option("qwen3_tts.fixed_speaker_f32",a.at("--speaker"));option("qwen3_tts.lfm_b0_bundle",a.at("--bridge"));
+ if(decoder.dequant_bundle.empty()){
+  option("qwen3_tts.lfm_b0_detokenizer_gguf",a.at("--decoder"));
+  option("qwen3_tts.lfm_b0_vocoder_gguf",a.at("--vocoder"));
+  option("qwen3_tts.lfm_b0_base_detok_gguf",a.at("--base-decoder"));
+  option("qwen3_tts.lfm_b0_bridge_manifest_sha256",a.at("--manifest-sha"));
+ }else{
+  option("qwen3_tts.lfm_b0_base_detok_gguf","");
+  option("qwen3_tts.lfm_b0_bridge_manifest_sha256",decoder.dequant_sha);
+ }
+ if(decoder.liquid()){
+  option("qwen3_tts.lc_variant",decoder.variant=="base"?"base100k":"expanded120k");
+  option("qwen3_tts.lc_assets",decoder.assets);
+ }
+ if(variant=="P3"&&a.count("--p3-source")){
+  option("qwen3_tts.p3_predictor_source",a.at("--p3-source"));
+  option("qwen3_tts.p3_schedule",p3_schedule);
+  if(fs::exists(fs::path(a.at("--p3-source"))/"predictor.gguf")){
+   option("qwen3_tts.p3_native_sha256",ortts::pack::native_predictor_hash(pack_root.string(),"P3"));
+  }
+ }
+ option("qwen3_tts.native_predictor_packed","1");
+ option("qwen3_tts.private_fast_backend","cpu");
+ option("qwen3_tts.b0_disable_repack","0");
+ option("qwen3_tts.lazy_import_scratch",ptq.lazy?"1":"0");
+ if(ptq.present)option("qwen3_tts.qa_expect_talker_type",std::to_string(ptq.type));
  for(auto p:ortts::inference::session_defaults)option(p.first,p.second);
  audiocpp_backend_config bc{"cpu",0,threads};check(audiocpp_session_create(h.m,"tts","offline",&bc,h.o,&h.s));double setup_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-load_start).count();std::ofstream metrics(out/"metrics.jsonl");
+ auto resolved_language=ortts::language::resolve_language("auto",a.at("--text"));
  for(int i=0;i<repeats;++i){
   struct Request{audiocpp_request*p=audiocpp_request_create();~Request(){if(p)audiocpp_request_free(p);}}q;
   check(audiocpp_request_set_text(q.p,a.at("--text").c_str(),nullptr));
-  for(auto p:ortts::inference::request_defaults)check(audiocpp_request_set_option(q.p,p.first,p.second));check(audiocpp_request_set_option(q.p,"seed",a.at("--seed").c_str()));check(audiocpp_request_set_option(q.p,"max_tokens",a.at("--max-tokens").c_str()));
+  for(auto p:ortts::inference::request_defaults)check(audiocpp_request_set_option(q.p,p.first,p.second));
+  check(audiocpp_request_set_option(q.p,"language",resolved_language.c_str()));
+  check(audiocpp_request_set_option(q.p,"seed",a.at("--seed").c_str()));check(audiocpp_request_set_option(q.p,"max_tokens",a.at("--max-tokens").c_str()));
   const auto start=std::chrono::steady_clock::now();struct Result{audiocpp_result*p=nullptr;~Result(){if(p)audiocpp_result_free(p);}}y;check(audiocpp_session_run(h.s,q.p,&y.p));double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();const float*pcm=nullptr;size_t n=0;int rate=0,ch=0;check(audiocpp_result_audio(y.p,&pcm,&n,&rate,&ch));if(!n||rate!=24000||ch!=1)throw std::runtime_error("unexpected audio schema");for(size_t j=0;j<n;++j)if(!std::isfinite(pcm[j]))throw std::runtime_error("nonfinite PCM");
   save(out/("request-"+std::to_string(i)+".wav"),pcm,n,rate);std::ofstream raw(out/("request-"+std::to_string(i)+".f32"),std::ios::binary);raw.write(reinterpret_cast<const char*>(pcm),n*4);if(!raw)throw std::runtime_error("PCM write failed");
   std::ifstream trace(out/"trace.log");std::string log((std::istreambuf_iterator<char>(trace)),{}),eos="UNKNOWN";const auto pos=log.rfind("observed_stop_reason ");if(pos!=std::string::npos){auto v=log.substr(pos+21);if(v.rfind("eos",0)==0)eos="eos";else eos="NON_EOS";}

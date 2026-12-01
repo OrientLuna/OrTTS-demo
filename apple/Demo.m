@@ -1,4 +1,5 @@
 #import "DownloadChannels.h"
+#import "AppLang.h"
 #import "ModelDownloadUI.h"
 #import "OwnModelPackage.h"
 #import "OwnModelCatalog.h"
@@ -14,7 +15,22 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <dlfcn.h>
 #import "ortts_engine.h"
+
+static uint32_t OrTTSDemoEngineFeatureVersion(void) {
+    uint32_t (*fn)(void) = dlsym(RTLD_DEFAULT, "ortts_engine_feature_version");
+    return fn ? fn() : 0u;
+}
+static NSString *OrTTSDemoSchedule(NSDictionary *ownModel, NSDictionary *manifest) {
+    NSDictionary *runtime = [manifest[@"runtime"] isKindOfClass:NSDictionary.class] ? manifest[@"runtime"] : nil;
+    NSDictionary *pred = [runtime[@"predictor"] isKindOfClass:NSDictionary.class] ? runtime[@"predictor"] : nil;
+    NSString *raw = pred[@"schedule"] ?: runtime[@"p3_schedule"] ?: runtime[@"predictor_schedule"] ?: ownModel[@"schedule"];
+    if (![raw isKindOfClass:NSString.class]) return @"serial";
+    NSString *norm = [[raw.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
+    if ([@[@"four-round", @"4round", @"grouped4", @"p3-four-round"] containsObject:norm]) return @"four_round";
+    return @"serial";
+}
 
 static NSString *const BridgeSHA = @"a4202fc2d5ba0352cd847b02e83fd7382b0a2ba54e3e3aefdc4c82c7aa068228";
 static NSURL *Documents(void) { return [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject; }
@@ -22,13 +38,104 @@ static BOOL Valid(NSURL *url, NSDictionary *entry) {
     return OrTTSValidSharedAsset(url,entry);
 }
 static NSData *ManifestData(NSURL *root) {
-    for (NSString *name in @[@"download-manifest.json", @"model.json", @"DOWNLOAD_MANIFEST.json"]) {
+    for (NSString *name in @[@"model.json", @"download-manifest.json", @"DOWNLOAD_MANIFEST.json"]) {
         NSData *data = [NSData dataWithContentsOfURL:[root URLByAppendingPathComponent:name]];
         if (data) return data;
     }
     return nil;
 }
-@interface Demo () <UIDocumentPickerDelegate, AVAudioPlayerDelegate, UIGestureRecognizerDelegate> {
+typedef NS_ENUM(NSInteger, OrTTSDemoPickerMode) {
+    OrTTSDemoPickerImportFolder = 0,
+    OrTTSDemoPickerCloneAudio = 1,
+    OrTTSDemoPickerExportF32 = 2,
+};
+
+@interface OrTTSCloneConsentModal : UIViewController
+@property(nonatomic, copy) NSString *titleText, *bodyText, *checkboxText, *agreeText, *cancelText;
+@property(nonatomic, copy) void (^completion)(BOOL agreed, BOOL skipFuture);
+@property(nonatomic, assign) BOOL checked;
+@property(nonatomic, strong) UIButton *checkboxButton;
+@end
+
+@implementation OrTTSCloneConsentModal
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
+    UIView *card = [UIView new];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    card.layer.cornerRadius = 16;
+    [self.view addSubview:card];
+
+    UILabel *titleLbl = [UILabel new];
+    titleLbl.text = self.titleText;
+    titleLbl.font = [UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
+    titleLbl.numberOfLines = 0;
+
+    UILabel *bodyLbl = [UILabel new];
+    bodyLbl.text = self.bodyText;
+    bodyLbl.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    bodyLbl.textColor = UIColor.secondaryLabelColor;
+    bodyLbl.numberOfLines = 0;
+
+    UIButton *cb = [UIButton buttonWithType:UIButtonTypeSystem];
+    cb.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    cb.titleLabel.numberOfLines = 0;
+    cb.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    [cb addTarget:self action:@selector(toggleCheck) forControlEvents:UIControlEventTouchUpInside];
+    self.checkboxButton = cb;
+    [self refreshCheckbox];
+
+    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancelBtn.configuration = UIButtonConfiguration.tintedButtonConfiguration;
+    [cancelBtn setTitle:self.cancelText forState:UIControlStateNormal];
+    [cancelBtn addTarget:self action:@selector(onCancel) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *agreeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    agreeBtn.configuration = UIButtonConfiguration.filledButtonConfiguration;
+    [agreeBtn setTitle:self.agreeText forState:UIControlStateNormal];
+    [agreeBtn addTarget:self action:@selector(onAgree) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *btnRow = [[UIStackView alloc] initWithArrangedSubviews:@[cancelBtn, agreeBtn]];
+    btnRow.spacing = 10;
+    btnRow.distribution = UIStackViewDistributionFillEqually;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[titleLbl, bodyLbl, cb, btnRow]];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 12;
+    [card addSubview:stack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+        [card.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:24],
+        [card.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-24],
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:18],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-18],
+        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18],
+        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18],
+    ]];
+}
+- (void)refreshCheckbox {
+    NSString *prefix = self.checked ? @"☑ " : @"☐ ";
+    [self.checkboxButton setTitle:[prefix stringByAppendingString:self.checkboxText] forState:UIControlStateNormal];
+}
+- (void)toggleCheck {
+    self.checked = !self.checked;
+    [self refreshCheckbox];
+}
+- (void)onCancel {
+    void (^cb)(BOOL, BOOL) = self.completion;
+    [self dismissViewControllerAnimated:YES completion:^{ if (cb) cb(NO, NO); }];
+}
+- (void)onAgree {
+    BOOL skip = self.checked;
+    void (^cb)(BOOL, BOOL) = self.completion;
+    [self dismissViewControllerAnimated:YES completion:^{ if (cb) cb(YES, skip); }];
+}
+@end
+
+@interface Demo () <UIDocumentPickerDelegate, AVAudioPlayerDelegate, AVAudioRecorderDelegate, UIGestureRecognizerDelegate> {
     NSLock *_lock;
     ortts_engine *_engine;
 }
@@ -42,7 +149,13 @@ static NSData *ManifestData(NSURL *root) {
 @property UIProgressView *progress;
 @property UIButton *channelButton;
 @property UIButton *download, *synthesize, *stop, *importButton, *replay;
+@property UIButton *cloneImportButton, *cloneRecordButton, *exportVoiceButton;
+@property OrTTSDemoPickerMode pickerMode;
 @property AVAudioPlayer *player;
+@property AVAudioRecorder *cloneRecorder;
+@property NSURL *cloneRecordURL;
+@property NSTimer *cloneRecordTimer;
+@property NSInteger cloneRecordSecondsLeft;
 @property StreamPlayback *stream;
 - (int)receivePCM:(const float *)pcm count:(size_t)count rate:(int32_t)rate;
 @property NSURLSessionDownloadTask *task;
@@ -74,12 +187,13 @@ static int StreamPCM(void *user, const float *pcm, size_t count, int32_t rate) {
 - (void)message:(NSString *)message { dispatch_async(dispatch_get_main_queue(), ^{ self.status.text = message; }); }
 - (void)setWorking:(BOOL)working {
     self.busy=working;
-    for (UIControl *c in @[self.packageButton,self.refreshCatalogButton,self.variant,self.voice,self.download,self.channelButton,self.synthesize,self.importButton,self.replay]) c.enabled=!working;
+    for (UIControl *c in @[self.packageButton,self.refreshCatalogButton,self.variant,self.voice,self.download,self.channelButton,self.synthesize,self.importButton,self.replay,self.cloneImportButton,self.cloneRecordButton]) c.enabled=!working;
+    self.exportVoiceButton.enabled = !working && [self hasClonedVoice];
     if (!working && [self.ownModel[@"source"] isEqual:@"local-import"]) {
         self.download.enabled=NO;
         self.channelButton.enabled=NO;
     }
-    self.stop.enabled=working || self.player.isPlaying || self.stream.active;
+    self.stop.enabled=working || self.player.isPlaying || self.stream.active || self.cloneRecorder.isRecording;
     if(!working&&self.pendingCatalog){NSArray*pending=self.pendingCatalog;self.pendingCatalog=nil;[self applyOwnCatalog:pending];}
 }
 static UIView *OrTTSDemoCard(NSArray<UIView *> *views) {
@@ -118,39 +232,47 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
     UIStackView *stack=[UIStackView new]; stack.axis=UILayoutConstraintAxisVertical; stack.spacing=14; stack.translatesAutoresizingMaskIntoConstraints=NO; [scroll addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[[scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor], [scroll.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor], [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor], [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor], [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:18], [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-24], [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:16], [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-16], [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32]]];
     UILabel *title=[UILabel new]; title.text=@"OrTTS"; title.font=[UIFont systemFontOfSize:30 weight:UIFontWeightBold];
-    UILabel *subtitle=[UILabel new]; subtitle.text=@"选择模型和声音，即可离线朗读"; subtitle.textColor=UIColor.secondaryLabelColor; subtitle.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
-    UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[title,subtitle]]; header.axis=UILayoutConstraintAxisVertical; header.spacing=4; [stack addArrangedSubview:header];
-    self.ownCatalog=OrTTSMergeOwnCatalogs(@[OrTTSBuiltInOwnModels(),OrTTSLoadOwnCatalog([self catalogURL])]);self.ownModel=OrTTSOwnPackageInfo(OrTTSOwnPackagePTQ);
+    UILabel *subtitle=[UILabel new]; subtitle.text=OrTTSText(@"选择模型和声音，即可离线朗读",@"Select a model and voice for offline TTS"); subtitle.textColor=UIColor.secondaryLabelColor; subtitle.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    UIStackView *titleStack=[[UIStackView alloc] initWithArrangedSubviews:@[title,subtitle]]; titleStack.axis=UILayoutConstraintAxisVertical; titleStack.spacing=4;
+    UIButton *langButton=[self button:OrTTSText(@"EN",@"中文") action:@selector(toggleLanguage)];
+    [langButton setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [langButton setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[titleStack,langButton]]; header.axis=UILayoutConstraintAxisHorizontal; header.alignment=UIStackViewAlignmentCenter; header.spacing=10; [stack addArrangedSubview:header];
+    self.ownCatalog=OrTTSMergeOwnCatalogs(@[OrTTSBuiltInOwnModels(),OrTTSLoadOwnCatalog([self catalogURL])]);self.ownModel=OrTTSOwnPackageInfo(OrTTSOwnPackageS15);
     self.packageButton=[UIButton buttonWithType:UIButtonTypeSystem];self.packageButton.showsMenuAsPrimaryAction=YES;OrTTSStyleSecondaryButton(self.packageButton,nil);[self.packageButton.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
-    self.refreshCatalogButton=[self button:@"更新可下载模型" action:@selector(refreshOwnCatalog)];
-    UIButton *detailsButton=[self button:@"查看版本详情" action:@selector(showModelDetails)];
+    self.refreshCatalogButton=[self button:OrTTSText(@"更新可下载模型",@"Refresh Catalog") action:@selector(refreshOwnCatalog)];
+    UIButton *detailsButton=[self button:OrTTSText(@"查看版本详情",@"Version Info") action:@selector(showModelDetails)];
     UIStackView *catalogRow=[[UIStackView alloc] initWithArrangedSubviews:@[self.refreshCatalogButton,detailsButton]]; catalogRow.spacing=8; catalogRow.distribution=UIStackViewDistributionFillEqually;
-    self.variant=[[UISegmentedControl alloc] initWithItems:@[@"轻量版",@"标准版"]]; self.variant.selectedSegmentIndex=0;
-    UILabel*modeHint=[UILabel new];modeHint.text=@"轻量版 P3：加装小预测器；标准版 P5：原生预测器。主模型共用。";modeHint.numberOfLines=0;modeHint.textColor=UIColor.secondaryLabelColor;modeHint.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-    self.voice=[[UISegmentedControl alloc] initWithItems:@[@"女声",@"男声"]]; self.voice.selectedSegmentIndex=0;
+    self.variant=[[UISegmentedControl alloc] initWithItems:@[OrTTSText(@"轻量版",@"Light P3"),OrTTSText(@"标准版",@"Std P5")]]; self.variant.selectedSegmentIndex=0;
+    UILabel*modeHint=[UILabel new];modeHint.text=OrTTSText(@"轻量版 P3：加装小预测器；标准版 P5：原生预测器。主模型共用。",@"Light P3 uses a compact predictor; Std P5 uses the native predictor.");modeHint.numberOfLines=0;modeHint.textColor=UIColor.secondaryLabelColor;modeHint.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    self.voice=[[UISegmentedControl alloc] initWithItems:@[OrTTSText(@"女声",@"Female"),OrTTSText(@"男声",@"Male")]]; self.voice.selectedSegmentIndex=0;
+    self.cloneImportButton=[self button:OrTTSText(@"导入音频克隆",@"Import Audio") action:@selector(startCloneImport)];
+    self.cloneRecordButton=[self button:OrTTSText(@"录音4秒克隆",@"Record 4s") action:@selector(startCloneRecord)];
+    self.exportVoiceButton=[self button:OrTTSText(@"导出 .f32",@"Export .f32") action:@selector(exportClonedVoice)];
+    UIStackView *cloneRow=[[UIStackView alloc] initWithArrangedSubviews:@[self.cloneImportButton,self.cloneRecordButton,self.exportVoiceButton]]; cloneRow.spacing=6; cloneRow.distribution=UIStackViewDistributionFillEqually;
     self.channelButton=OrTTSDownloadChannelButton(self);OrTTSStyleSecondaryButton(self.channelButton,nil);[self.channelButton.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
-    self.download=[self button:@"下载 / 检查所选模型" action:@selector(downloadModel)];
-    self.importButton=[self button:@"导入本地模型文件夹" action:@selector(importModel)];
+    self.download=[self button:OrTTSText(@"下载 / 检查所选模型",@"Download / Verify") action:@selector(downloadModel)];
+    self.importButton=[self button:OrTTSText(@"导入本地模型文件夹",@"Import Local Folder") action:@selector(importModel)];
     UIStackView *transferRow=[[UIStackView alloc] initWithArrangedSubviews:@[self.download,self.importButton]]; transferRow.spacing=8; transferRow.distribution=UIStackViewDistributionFillEqually;
     self.progress=[UIProgressView new];
-    [stack addArrangedSubview:OrTTSDemoCard(@[self.packageButton,catalogRow,self.variant,modeHint,self.voice,self.channelButton,transferRow,self.progress])];
-    self.text=[UITextView new]; self.text.text=@"你好，欢迎使用 OrTTS。本地语音合成，让交流更加自然。"; self.text.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody]; self.text.backgroundColor=UIColor.tertiarySystemGroupedBackgroundColor; self.text.layer.cornerRadius=12; self.text.textContainerInset=UIEdgeInsetsMake(12,12,12,12);
+    [stack addArrangedSubview:OrTTSDemoCard(@[self.packageButton,catalogRow,self.variant,modeHint,self.voice,cloneRow,self.channelButton,transferRow,self.progress])];
+    self.text=[UITextView new]; self.text.text=OrTTSText(@"你好，欢迎使用 OrTTS。本地语音合成，让交流更加自然。",@"Hello, welcome to OrTTS. Natural neural speech synthesis on device."); self.text.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody]; self.text.backgroundColor=UIColor.tertiarySystemGroupedBackgroundColor; self.text.layer.cornerRadius=12; self.text.textContainerInset=UIEdgeInsetsMake(12,12,12,12);
     UIToolbar *keyboardBar=[UIToolbar new]; [keyboardBar sizeToFit];
-    keyboardBar.items=@[[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil], [[UIBarButtonItem alloc] initWithTitle:@"完成" style:UIBarButtonItemStyleDone target:self action:@selector(dismissKeyboard)]];
+    keyboardBar.items=@[[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil], [[UIBarButtonItem alloc] initWithTitle:OrTTSText(@"完成",@"Done") style:UIBarButtonItemStyleDone target:self action:@selector(dismissKeyboard)]];
     self.text.inputAccessoryView=keyboardBar;
     [self.text.heightAnchor constraintEqualToConstant:150].active=YES;
-    UILabel *editorLabel=[UILabel new]; editorLabel.text=@"合成文本"; editorLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    UILabel *editorLabel=[UILabel new]; editorLabel.text=OrTTSText(@"合成文本",@"Input Text"); editorLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     [stack addArrangedSubview:OrTTSDemoCard(@[editorLabel,self.text])];
-    self.synthesize=[self button:@"合成并播放" action:@selector(run)];
+    self.synthesize=[self button:OrTTSText(@"合成并播放",@"Synthesize & Play") action:@selector(run)];
     UIButtonConfiguration *primaryCfg=UIButtonConfiguration.filledButtonConfiguration; primaryCfg.cornerStyle=UIButtonConfigurationCornerStyleLarge;
-    self.synthesize.configuration=primaryCfg; [self.synthesize setTitle:@"合成并播放" forState:UIControlStateNormal]; [self.synthesize.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES; [stack addArrangedSubview:self.synthesize];
-    self.stop=[self button:@"停止" action:@selector(cancel)]; OrTTSStyleSecondaryButton(self.stop,UIColor.systemRedColor);
-    self.replay=[self button:@"重播上次音频" action:@selector(play)];
+    self.synthesize.configuration=primaryCfg; [self.synthesize setTitle:OrTTSText(@"合成并播放",@"Synthesize & Play") forState:UIControlStateNormal]; [self.synthesize.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES; [stack addArrangedSubview:self.synthesize];
+    self.stop=[self button:OrTTSText(@"停止",@"Stop") action:@selector(cancel)]; OrTTSStyleSecondaryButton(self.stop,UIColor.systemRedColor);
+    self.replay=[self button:OrTTSText(@"重播上次音频",@"Replay Last") action:@selector(play)];
     UIStackView *playbackRow=[[UIStackView alloc] initWithArrangedSubviews:@[self.stop,self.replay]]; playbackRow.spacing=8; playbackRow.distribution=UIStackViewDistributionFillEqually;
     [stack addArrangedSubview:playbackRow];
-    self.status=[UILabel new]; self.status.numberOfLines=0; self.status.textColor=UIColor.secondaryLabelColor; self.status.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote]; self.status.text=@"首次使用请下载模型（约 2 GB），保持应用在前台。下载完成后可离线合成。"; [stack addArrangedSubview:self.status]; [self setWorking:NO];
+    self.status=[UILabel new]; self.status.numberOfLines=0; self.status.textColor=UIColor.secondaryLabelColor; self.status.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote]; self.status.text=OrTTSText(@"首次使用请下载模型（默认推荐 v0.5-s15 均衡版，约 1.2 GB），保持应用在前台。下载完成后可离线合成。",@"Download a model first (recommended: v0.5-s15, ~1.2 GB) and keep the app in foreground."); [stack addArrangedSubview:self.status]; [self setWorking:NO];
     NSArray *arguments=NSProcessInfo.processInfo.arguments;
-    if([arguments containsObject:@"--benchmark-q8"])self.ownModel=OrTTSOwnPackageInfo(0);if([arguments containsObject:@"--benchmark-legacy"])self.ownModel=OrTTSOwnPackageInfo(1);if([arguments containsObject:@"--benchmark-ptq"])self.ownModel=OrTTSOwnPackageInfo(2);if([arguments containsObject:@"--benchmark-four-round"])self.ownModel=OrTTSOwnPackageInfo(OrTTSOwnPackageFourRound);[self updatePackageMenu];[self packageChanged];
+    if([arguments containsObject:@"--benchmark-s15"])self.ownModel=OrTTSOwnPackageInfo(OrTTSOwnPackageS15);if([arguments containsObject:@"--benchmark-g4"])self.ownModel=OrTTSOwnPackageInfo(OrTTSOwnPackageG4);if([arguments containsObject:@"--benchmark-p5"])self.ownModel=OrTTSOwnPackageInfo(OrTTSOwnPackageP5);if([arguments containsObject:@"--benchmark-q8"])self.ownModel=OrTTSOwnPackageInfo(0);if([arguments containsObject:@"--benchmark-legacy"])self.ownModel=OrTTSOwnPackageInfo(1);if([arguments containsObject:@"--benchmark-ptq"])self.ownModel=OrTTSOwnPackageInfo(2);if([arguments containsObject:@"--benchmark-four-round"])self.ownModel=OrTTSOwnPackageInfo(OrTTSOwnPackageFourRound);[self updatePackageMenu];[self packageChanged];
     NSUInteger textIndex=[arguments indexOfObject:@"--benchmark-text"];
     if (textIndex!=NSNotFound && textIndex+1<arguments.count) self.text.text=arguments[textIndex+1];
     if ([arguments containsObject:@"--benchmark-p5"]) self.variant.selectedSegmentIndex=1;
@@ -170,14 +292,44 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
     }
     return YES;
 }
-- (void)showModelDetails {UIAlertController*a=[UIAlertController alertControllerWithTitle:OrTTSOwnModelTitle(self.ownModel) message:[NSString stringWithFormat:@"模型：%@\n版本：%@\n解码器：%@",self.ownModel[@"id"],self.ownModel[@"revision"],self.ownModel[@"decoder"]] preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];}
+- (void)toggleLanguage {
+    if (self.busy) { self.status.text = OrTTSText(@"请等待当前任务完成", @"Please wait for current task to finish"); return; }
+    OrTTSToggleLanguage();
+}
+- (void)showModelDetails {UIAlertController*a=[UIAlertController alertControllerWithTitle:OrTTSOwnModelTitleLocalized(self.ownModel,OrTTSIsEnglish()) message:[NSString stringWithFormat:OrTTSText(@"模型：%@\n版本：%@\n解码器：%@\n调度：%@",@"Model: %@\nRevision: %@\nDecoder: %@\nSchedule: %@"),self.ownModel[@"id"],self.ownModel[@"revision"],self.ownModel[@"decoder"],OrTTSDemoSchedule(self.ownModel,nil)] preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:OrTTSText(@"关闭",@"Close") style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];}
 - (NSURL*)catalogURL {return [Documents() URLByAppendingPathComponent:@"own-model-catalog.json"];}
-- (void)updatePackageMenu {NSMutableArray*actions=[NSMutableArray new];for(NSDictionary*m in self.ownCatalog){UIAction*a=[UIAction actionWithTitle:OrTTSOwnModelTitle(m) image:nil identifier:nil handler:^(UIAction*action){if(self.busy)return;self.ownModel=m;[self packageChanged];}];[actions addObject:a];}self.packageButton.menu=[UIMenu menuWithChildren:actions];[self.packageButton setTitle:[OrTTSOwnModelTitle(self.ownModel)stringByAppendingString:@" ▾"] forState:UIControlStateNormal];}
+- (void)updatePackageMenu {BOOL en=OrTTSIsEnglish();NSMutableArray*actions=[NSMutableArray new];for(NSDictionary*m in self.ownCatalog){UIAction*a=[UIAction actionWithTitle:OrTTSOwnModelTitleLocalized(m,en) image:nil identifier:nil handler:^(UIAction*action){if(self.busy)return;self.ownModel=m;[self packageChanged];}];[actions addObject:a];}self.packageButton.menu=[UIMenu menuWithChildren:actions];[self.packageButton setTitle:[OrTTSOwnModelTitleLocalized(self.ownModel,en) stringByAppendingString:@" ▾"] forState:UIControlStateNormal];}
 - (void)applyOwnCatalog:(NSArray*)models {if(self.busy){self.pendingCatalog=models;return;}self.ownCatalog=OrTTSMergeOwnCatalogs(@[self.ownCatalog,models]);[self updatePackageMenu];}
-- (void)refreshOwnCatalog {if(self.catalogRefreshing)return;self.catalogRefreshing=YES;[self message:@"正在发现ModelScope自研模型，仅获取目录…"];NSArray*previous=self.ownCatalog;dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{@autoreleasepool{NSError*error=nil;NSArray*models=OrTTSRefreshOwnCatalog(previous,&error);if(models&&!OrTTSSaveOwnCatalog([self catalogURL],models,&error))models=nil;dispatch_async(dispatch_get_main_queue(),^{self.catalogRefreshing=NO;if(models){[self applyOwnCatalog:models];if(!self.busy)self.status.text=[NSString stringWithFormat:@"自研目录已更新 · %lu项；选择模型后再下载权重",(unsigned long)models.count];}else if(!self.busy)self.status.text=[@"目录暂不可用，保留离线列表：" stringByAppendingString:error.localizedDescription?:@"未发现兼容模型"];});}});}
+- (void)refreshOwnCatalog {if(self.catalogRefreshing)return;self.catalogRefreshing=YES;[self message:OrTTSText(@"正在发现ModelScope自研模型，仅获取目录…",@"Fetching ModelScope model catalog…")];NSArray*previous=self.ownCatalog;dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{@autoreleasepool{NSError*error=nil;NSArray*models=OrTTSRefreshOwnCatalog(previous,&error);if(models&&!OrTTSSaveOwnCatalog([self catalogURL],models,&error))models=nil;dispatch_async(dispatch_get_main_queue(),^{self.catalogRefreshing=NO;if(models){[self applyOwnCatalog:models];if(!self.busy)self.status.text=[NSString stringWithFormat:OrTTSText(@"自研目录已更新 · %lu项；选择模型后再下载权重",@"Catalog updated · %lu models; select to download or run"),(unsigned long)models.count];}else if(!self.busy)self.status.text=[OrTTSText(@"目录暂不可用，保留离线列表：",@"Catalog unavailable, using offline list: ") stringByAppendingString:error.localizedDescription?:OrTTSText(@"未发现兼容模型",@"No compatible models found")];});}});}
 - (NSURL*)modelRoot {return [Documents() URLByAppendingPathComponent:OrTTSOwnModelDirectory(self.ownModel)];}
-- (NSString*)selectedVoice {NSArray*voices=self.ownModel[@"voices"];NSInteger index=MAX(0,MIN(self.voice.selectedSegmentIndex,(NSInteger)voices.count-1));return voices.count?voices[index]:@"female";}
-- (void)packageChanged {self.legacyPack=[self.ownModel[@"decoder"]isEqual:@"qwen_lfm"];self.ptqPack=[self.ownModel[@"p3_only"]boolValue];[self.variant setEnabled:OrTTSOwnModelSupportsVariant(self.ownModel,@"P3") forSegmentAtIndex:0];[self.variant setEnabled:OrTTSOwnModelSupportsVariant(self.ownModel,@"P5") forSegmentAtIndex:1];if(!OrTTSOwnModelSupportsVariant(self.ownModel,[self selectedVariant]))self.variant.selectedSegmentIndex=[self.ownModel[@"supported_variants"]containsObject:@"P3"]?0:1;[self.stream stop];[self.player stop];[self.voice removeAllSegments];NSArray*voices=self.ownModel[@"voices"];for(NSUInteger i=0;i<voices.count;i++)[self.voice insertSegmentWithTitle:@{@"female":@"女声1",@"female_2":@"女声2",@"male":@"男声1",@"male_2":@"男声2"}[voices[i]] atIndex:i animated:NO];self.voice.selectedSegmentIndex=0;[self updatePackageMenu];BOOL localOnly=[self.ownModel[@"source"]isEqual:@"local-import"];self.download.enabled=!self.busy && !localOnly;self.channelButton.enabled=!self.busy && !localOnly;self.status.text=[NSString stringWithFormat:@"%@ · %@",OrTTSOwnModelTitle(self.ownModel),localOnly?@"扩池四轮 P3 冻结预览 · 请点“导入本地模型文件夹”":self.ptqPack?@"下载更小，仅提供轻量版":@"按需下载，已有相同文件会自动复用"];}
+- (NSURL*)clonedVoiceURL {return [[Documents() URLByAppendingPathComponent:@"custom-voices"] URLByAppendingPathComponent:@"cloned.f32"];}
+- (BOOL)hasClonedVoice {
+    NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:self.clonedVoiceURL.path error:nil];
+    unsigned long long sz = [attrs fileSize];
+    return sz == 1024 * 4 || sz == 2048 * 4;
+}
+- (NSString*)selectedVoice {
+    NSArray*voices=self.ownModel[@"voices"];
+    if (self.hasClonedVoice && self.voice.selectedSegmentIndex == (NSInteger)voices.count) return @"__cloned__";
+    NSInteger index=MAX(0,MIN(self.voice.selectedSegmentIndex,(NSInteger)voices.count-1));
+    return voices.count?voices[index]:@"female";
+}
+- (void)refreshVoiceSegmentsSelectCloned:(BOOL)selectCloned {
+    BOOL en=OrTTSIsEnglish();
+    NSArray*voices=self.ownModel[@"voices"];
+    NSDictionary*voiceMap=en?@{@"female":@"Female 1",@"female_2":@"Female 2",@"male":@"Male 1",@"male_2":@"Male 2"}:@{@"female":@"女声1",@"female_2":@"女声2",@"male":@"男声1",@"male_2":@"男声2"};
+    NSInteger prevIdx = self.voice.selectedSegmentIndex;
+    [self.voice removeAllSegments];
+    for(NSUInteger i=0;i<voices.count;i++)[self.voice insertSegmentWithTitle:voiceMap[voices[i]]?:voices[i] atIndex:i animated:NO];
+    if (self.hasClonedVoice) {
+        [self.voice insertSegmentWithTitle:OrTTSText(@"克隆",@"Cloned") atIndex:voices.count animated:NO];
+    }
+    if (selectCloned && self.hasClonedVoice) self.voice.selectedSegmentIndex = voices.count;
+    else if (prevIdx >= 0 && prevIdx < (NSInteger)self.voice.numberOfSegments) self.voice.selectedSegmentIndex = prevIdx;
+    else self.voice.selectedSegmentIndex = 0;
+    self.exportVoiceButton.enabled = !self.busy && self.hasClonedVoice;
+}
+- (void)packageChanged {BOOL en=OrTTSIsEnglish();self.legacyPack=[self.ownModel[@"decoder"]isEqual:@"qwen_lfm"];self.ptqPack=[self.ownModel[@"p3_only"]boolValue];[self.variant setEnabled:OrTTSOwnModelSupportsVariant(self.ownModel,@"P3") forSegmentAtIndex:0];[self.variant setEnabled:OrTTSOwnModelSupportsVariant(self.ownModel,@"P5") forSegmentAtIndex:1];if(!OrTTSOwnModelSupportsVariant(self.ownModel,[self selectedVariant]))self.variant.selectedSegmentIndex=[self.ownModel[@"supported_variants"]containsObject:@"P3"]?0:1;[self.stream stop];[self.player stop];[self refreshVoiceSegmentsSelectCloned:NO];[self updatePackageMenu];BOOL localOnly=[self.ownModel[@"source"]isEqual:@"local-import"];self.download.enabled=!self.busy && !localOnly;self.channelButton.enabled=!self.busy && !localOnly;BOOL needUpgrade=[[self selectedVariant]isEqual:@"P3"]&&[OrTTSDemoSchedule(self.ownModel,nil)isEqual:@"four_round"]&&OrTTSDemoEngineFeatureVersion()<2;self.status.text=needUpgrade?OrTTSText(@"极速版 v0.5-g4（schedule=four_round）需要 ortts-engine >= v0.5.0，请升级 v0.5.0 引擎",@"Fast G4 (schedule=four_round) requires ortts-engine >= v0.5.0; please upgrade"):[NSString stringWithFormat:@"%@ · %@",OrTTSOwnModelTitleLocalized(self.ownModel,en),localOnly?OrTTSText(@"扩池四轮 P3 冻结预览 · 请点“导入本地模型文件夹”",@"Local 4-round P3 preview · tap Import Local Folder"):self.ptqPack?OrTTSText(@"下载更小，仅提供轻量版",@"Smaller pack, Light P3 only"):OrTTSText(@"按需下载，已有相同文件会自动复用",@"Downloads on demand; matching files are reused")];}
 - (NSString*)bridgeIdentity:(NSDictionary*)manifest {id runtime=manifest[@"runtime"];NSString*path=[runtime isKindOfClass:NSDictionary.class]?runtime[@"decoder"][@"dequant_manifest"]:nil;if(!path)return BridgeSHA;for(NSDictionary*entry in manifest[@"files"])if([entry[@"path"] isEqual:path])return entry[@"sha256"];return nil;}
 - (NSString *)selectedVariant { return self.variant.selectedSegmentIndex==0 ? @"P3":@"P5"; }
 - (NSArray *)entries:(NSDictionary *)manifest variant:(NSString *)variant {
@@ -231,15 +383,215 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
             }
             index++; float fraction=(float)index/entries.count; dispatch_async(dispatch_get_main_queue(), ^{ self.progress.progress=fraction; });
         }
-        if (!self.cancelled) [data writeToURL:[root URLByAppendingPathComponent:@"download-manifest.json"] atomically:YES];
+        if (!self.cancelled) {
+            [data writeToURL:[root URLByAppendingPathComponent:@"download-manifest.json"] atomically:YES];
+            NSURL *modelJsonURL = [root URLByAppendingPathComponent:@"model.json"];
+            if (![NSFileManager.defaultManager fileExistsAtPath:modelJsonURL.path])
+                [data writeToURL:modelJsonURL atomically:YES];
+        }
         [self finish:self.cancelled ? @"已停止":[NSString stringWithFormat:@"模型已就绪，已复用 %.2f GB 本地文件",reused/1e9]];
     });
 }
 - (void)importModel {
+    self.pickerMode = OrTTSDemoPickerImportFolder;
     UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO]; picker.delegate=self; [self presentViewController:picker animated:YES completion:nil];
 }
+- (void)confirmCloneConsent:(void (^)(void))onConfirmed {
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"ortts.clone.consent_skip"]) {
+        onConfirmed();
+        return;
+    }
+    OrTTSCloneConsentModal *modal = [OrTTSCloneConsentModal new];
+    modal.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    modal.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    modal.titleText = OrTTSText(@"音色克隆合规与授权声明", @"Voice Cloning Compliance Notice");
+    modal.bodyText = OrTTSText(
+        @"使用音色克隆功能前请仔细阅读：\n1. 严禁用于电信诈骗、冒充他人、虚假信息传播等任何违法违规用途；\n2. 仅可使用本人声音，或在事先征得声音权利人明确同意后克隆他人音色；\n3. 合成音频请依法做好标识并由使用者承担相应责任。",
+        @"Before using Voice Cloning:\n1. Do NOT use cloned voices for fraud, impersonation, misinformation, or any unlawful purpose;\n2. Only clone your own voice or voice audio with explicit prior consent from the speaker;\n3. Label synthetic audio responsibly per applicable laws."
+    );
+    modal.checkboxText = OrTTSText(@"我承诺合法合规使用并已获授权，下次不再提醒", @"I promise lawful & authorized use; don't show again");
+    modal.agreeText = OrTTSText(@"我承诺并继续", @"Agree & Continue");
+    modal.cancelText = OrTTSText(@"取消", @"Cancel");
+    modal.completion = ^(BOOL agreed, BOOL skipFuture) {
+        if (!agreed) return;
+        if (skipFuture) {
+            [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"ortts.clone.consent_skip"];
+        }
+        onConfirmed();
+    };
+    [self presentViewController:modal animated:YES completion:nil];
+}
+- (void)startCloneImport {
+    if (self.busy) return;
+    __weak Demo *weakSelf = self;
+    [self confirmCloneConsent:^{
+        Demo *s = weakSelf;
+        if (!s || s.busy) return;
+        s.pickerMode = OrTTSDemoPickerCloneAudio;
+        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeAudio] asCopy:YES];
+        picker.delegate = s;
+        [s presentViewController:picker animated:YES completion:nil];
+    }];
+}
+- (void)startCloneRecord {
+    if (self.busy) return;
+    __weak Demo *weakSelf = self;
+    [self confirmCloneConsent:^{
+        Demo *s = weakSelf;
+        if (!s || s.busy) return;
+        [AVAudioSession.sharedInstance requestRecordPermission:^(BOOL granted) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!granted) {
+                    s.status.text = OrTTSText(@"需要麦克风权限以录制参考声音。", @"Microphone permission is required to record reference audio.");
+                    return;
+                }
+                [s beginRecordingCloneReference];
+            });
+        }];
+    }];
+}
+- (void)beginRecordingCloneReference {
+    NSError *err = nil;
+    [self.player stop];
+    [self.stream stop];
+    [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayAndRecord
+                                          mode:AVAudioSessionModeDefault
+                                       options:AVAudioSessionCategoryOptionDefaultToSpeaker
+                                         error:&err];
+    [AVAudioSession.sharedInstance setActive:YES error:&err];
+    NSURL *tmpWav = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"ortts-clone-rec.wav"]];
+    [NSFileManager.defaultManager removeItemAtURL:tmpWav error:nil];
+    NSDictionary *settings = @{
+        AVFormatIDKey: @(kAudioFormatLinearPCM),
+        AVSampleRateKey: @(24000),
+        AVNumberOfChannelsKey: @(1),
+        AVLinearPCMBitDepthKey: @(16),
+        AVLinearPCMIsFloatKey: @NO,
+        AVLinearPCMIsBigEndianKey: @NO,
+    };
+    AVAudioRecorder *rec = [[AVAudioRecorder alloc] initWithURL:tmpWav settings:settings error:&err];
+    if (!rec || ![rec prepareToRecord]) {
+        self.status.text = err.localizedDescription ?: OrTTSText(@"无法初始化录音器", @"Failed to initialize recorder");
+        return;
+    }
+    self.cancelled = NO;
+    self.cloneRecordURL = tmpWav;
+    self.cloneRecorder = rec;
+    self.cloneRecordSecondsLeft = 4;
+    [self setWorking:YES];
+    self.status.text = OrTTSText(@"正在录音 4 秒，请自然朗读…", @"Recording 4s, please speak naturally…");
+    [rec recordForDuration:4.0];
+    rec.delegate = self;
+    __weak Demo *weakSelf = self;
+    self.cloneRecordTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+        Demo *s = weakSelf;
+        if (!s || !s.cloneRecorder.isRecording) { [timer invalidate]; return; }
+        s.cloneRecordSecondsLeft = MAX(0, s.cloneRecordSecondsLeft - 1);
+        s.status.text = [NSString stringWithFormat:OrTTSText(@"正在录音…剩余 %ld 秒", @"Recording… %lds left"), (long)s.cloneRecordSecondsLeft];
+    }];
+}
+- (void)audioRecorderDidFinishRecording:(AVAudioRecorder *)recorder successfully:(BOOL)flag {
+    [self.cloneRecordTimer invalidate];
+    self.cloneRecordTimer = nil;
+    NSURL *wavURL = self.cloneRecordURL;
+    self.cloneRecorder = nil;
+    self.cloneRecordURL = nil;
+    if (self.cancelled || !flag || !wavURL) {
+        if (wavURL) [NSFileManager.defaultManager removeItemAtURL:wavURL error:nil];
+        [self finish:OrTTSText(@"录音已取消或失败", @"Recording cancelled or failed")];
+        return;
+    }
+    [self message:OrTTSText(@"录音完成，正在提取参考音色特征…", @"Recording done, extracting voice embedding…")];
+    [self runVoiceCloneFromAudioURL:wavURL removeSourceAfter:YES];
+}
+- (void)exportClonedVoice {
+    if (self.busy || !self.hasClonedVoice) return;
+    self.pickerMode = OrTTSDemoPickerExportF32;
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[self.clonedVoiceURL] asCopy:YES];
+    picker.delegate = self;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+- (void)runVoiceCloneFromAudioURL:(NSURL *)audioURL removeSourceAfter:(BOOL)removeSource {
+    NSString *variant = [self selectedVariant];
+    NSArray *voices = self.ownModel[@"voices"];
+    NSString *baseVoice = voices.count ? voices.firstObject : @"female";
+    dispatch_async(OrTTSDemoQueue(), ^{OrTTSPerformWithStack(^{
+        NSError *err = nil;
+        NSURL *root = [self modelRoot];
+        NSData *data = ManifestData(root);
+        NSDictionary *manifest = OrTTSVerifiedOwnModelManifest(data, self.ownModel);
+        NSArray *entries = [self entries:manifest variant:variant];
+        if (!entries) {
+            if (removeSource) [NSFileManager.defaultManager removeItemAtURL:audioURL error:nil];
+            [self finish:OrTTSText(@"请先下载 / 检查所选模型", @"Download or verify the selected model first")];
+            return;
+        }
+        AVAudioFile *file = [[AVAudioFile alloc] initForReading:audioURL error:&err];
+        if (!file) {
+            if (removeSource) [NSFileManager.defaultManager removeItemAtURL:audioURL error:nil];
+            [self finish:err.localizedDescription ?: OrTTSText(@"无法读取参考音频", @"Cannot read reference audio")];
+            return;
+        }
+        AVAudioFormat *srcFmt = file.processingFormat;
+        AVAudioChannelCount srcCh = MAX(1, srcFmt.channelCount);
+        AVAudioChannelCount outCh = MIN(2, srcCh);
+        AVAudioFrameCount capFrames = (AVAudioFrameCount)MIN((AVAudioFramePosition)(srcFmt.sampleRate * 60.0), file.length);
+        AVAudioPCMBuffer *pcmBuf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:srcFmt frameCapacity:capFrames];
+        if (!pcmBuf || ![file readIntoBuffer:pcmBuf frameCount:capFrames error:&err] || pcmBuf.frameLength == 0 || !pcmBuf.floatChannelData) {
+            if (removeSource) [NSFileManager.defaultManager removeItemAtURL:audioURL error:nil];
+            [self finish:err.localizedDescription ?: OrTTSText(@"参考音频解码失败", @"Reference audio decode failed")];
+            return;
+        }
+        size_t frames = pcmBuf.frameLength;
+        NSMutableData *interleaved = [NSMutableData dataWithLength:frames * outCh * sizeof(float)];
+        float *dst = (float *)interleaved.mutableBytes;
+        if (srcFmt.isInterleaved) {
+            const float *src = pcmBuf.floatChannelData[0];
+            for (size_t i = 0; i < frames; i++) {
+                for (AVAudioChannelCount c = 0; c < outCh; c++) dst[i * outCh + c] = src[i * srcCh + c];
+            }
+        } else {
+            float *const *planes = pcmBuf.floatChannelData;
+            for (size_t i = 0; i < frames; i++) {
+                for (AVAudioChannelCount c = 0; c < outCh; c++) dst[i * outCh + c] = planes[c][i];
+            }
+        }
+        const float *pcmData = dst;
+        int32_t sampleRate = (int32_t)llround(srcFmt.sampleRate);
+        int32_t channels = (int32_t)outCh;
+        NSURL *customDir = [Documents() URLByAppendingPathComponent:@"custom-voices"];
+        [NSFileManager.defaultManager createDirectoryAtURL:customDir withIntermediateDirectories:YES attributes:nil error:&err];
+        NSURL *outURL = [self clonedVoiceURL];
+        NSString *baseSpeaker = [[root URLByAppendingPathComponent:[NSString stringWithFormat:@"voices/%@.f32", baseVoice]] path];
+        ortts_config c = {sizeof(c), root.path.UTF8String, variant.UTF8String, baseSpeaker.UTF8String, [self bridgeIdentity:manifest].UTF8String, 4, 1};
+        ortts_engine *engine = NULL;
+        int status = ortts_engine_create(&c, &engine);
+        if (!status) {
+            status = ortts_engine_clone_speaker(engine, pcmData, frames, sampleRate, channels, outURL.path.UTF8String, 1);
+        }
+        NSString *msg = status ? [NSString stringWithUTF8String:ortts_last_error()] : OrTTSText(@"音色克隆完成，已保存 .f32 并切换至「克隆」", @"Voice cloned & saved (.f32); switched to Cloned");
+        ortts_engine_free(engine);
+        if (removeSource) [NSFileManager.defaultManager removeItemAtURL:audioURL error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self refreshVoiceSegmentsSelectCloned:(status == ORTTS_OK)];
+            [self setWorking:NO];
+            self.status.text = msg;
+        });
+    });});
+}
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if (self.pickerMode == OrTTSDemoPickerExportF32) {
+        self.status.text = OrTTSText(@"已导出自定义音色 .f32", @"Exported custom voice .f32");
+        return;
+    }
     NSURL *source=urls.firstObject; if (!source) return;
+    if (self.pickerMode == OrTTSDemoPickerCloneAudio) {
+        [self setWorking:YES];
+        self.cancelled = NO;
+        [self message:OrTTSText(@"正在解析参考音频并提取音色…", @"Decoding reference audio & cloning voice…")];
+        [self runVoiceCloneFromAudioURL:source removeSourceAfter:YES];
+        return;
+    }
     BOOL access=[source startAccessingSecurityScopedResource]; [self setWorking:YES]; self.cancelled=NO;NSString*variant=[self selectedVariant];
     [self message:@"正在导入文件夹，随后请点“检查所选模型”完成校验。"];
     dispatch_async(OrTTSDemoQueue(), ^{
@@ -249,12 +601,18 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
         NSDictionary*manifest=OrTTSVerifiedOwnModelManifest(manifestData,self.ownModel);NSArray*entries=[self entries:manifest variant:variant];
         if(!entries)error=[NSError errorWithDomain:@"OrTTS" code:1 userInfo:@{NSLocalizedDescriptionKey:@"清单未通过固定版本校验，或与所选模型包不匹配（PTQ仅支持P3）。"}];
         for(NSDictionary*entry in entries){if(error||self.cancelled)break;NSURL*from=[source URLByAppendingPathComponent:entry[@"path"]],*to=[root URLByAppendingPathComponent:entry[@"path"]];if(!Valid(from,entry)){error=[NSError errorWithDomain:@"OrTTS" code:1 userInfo:@{NSLocalizedDescriptionKey:@"导入文件 SHA 校验失败"}];break;}if(Valid(to,entry))continue;if([NSFileManager.defaultManager fileExistsAtPath:to.path]){error=[NSError errorWithDomain:@"OrTTS" code:1 userInfo:@{NSLocalizedDescriptionKey:@"目标文件冲突，请先移走所选模型目录。"}];break;}[NSFileManager.defaultManager createDirectoryAtURL:to.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error];if(!error)[NSFileManager.defaultManager copyItemAtURL:from toURL:to error:&error];}
-        if(!error&&!self.cancelled)[manifestData writeToURL:[root URLByAppendingPathComponent:@"download-manifest.json"] atomically:YES];
+        if(!error&&!self.cancelled){
+            [manifestData writeToURL:[root URLByAppendingPathComponent:@"download-manifest.json"] atomically:YES];
+            NSURL *modelJsonURL = [root URLByAppendingPathComponent:@"model.json"];
+            if (![NSFileManager.defaultManager fileExistsAtPath:modelJsonURL.path])
+                [manifestData writeToURL:modelJsonURL atomically:YES];
+        }
         if (access) [source stopAccessingSecurityScopedResource]; [self finish:self.cancelled?@"导入已停止":error.localizedDescription ?: @"导入完成，清单和文件校验通过"];
     });
 }
 - (void)cancel {
     self.cancelled=YES; [self.task cancel]; [self.player stop]; [self.stream stop];
+    if (self.cloneRecorder.isRecording) { [self.cloneRecordTimer invalidate]; self.cloneRecordTimer=nil; [self.cloneRecorder stop]; }
     [_lock lock]; if (_engine) ortts_engine_cancel(_engine); [_lock unlock];
     self.status.text=self.busy ? @"正在停止生成…":@"播放已停止";
 }
@@ -283,8 +641,12 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
         NSDictionary *manifest=OrTTSVerifiedOwnModelManifest(data,self.ownModel);
         NSArray *entries=[self entries:manifest variant:variant];
         if (!entries) { [self finish:@"请先下载 / 检查所选模型"]; return; }
+        if ([variant isEqual:@"P3"] && [OrTTSDemoSchedule(self.ownModel, manifest) isEqual:@"four_round"] && OrTTSDemoEngineFeatureVersion() < 2) {
+            [self finish:@"极速版 v0.5-g4（schedule=four_round）需要 ortts-engine >= v0.5.0，请升级 v0.5.0 引擎"];
+            return;
+        }
         for (NSDictionary *entry in entries) { if (self.cancelled || !Valid([root URLByAppendingPathComponent:entry[@"path"]],entry)) { [self finish:self.cancelled ? @"已停止":@"模型校验失败，请重新检查下载"]; return; } }
-        NSString *speaker=[[root URLByAppendingPathComponent:[NSString stringWithFormat:@"voices/%@.f32",voice]] path];
+        NSString *speaker=[voice isEqual:@"__cloned__"] ? [self clonedVoiceURL].path : [[root URLByAppendingPathComponent:[NSString stringWithFormat:@"voices/%@.f32",voice]] path];
         ortts_config c={sizeof(c),root.path.UTF8String,variant.UTF8String,speaker.UTF8String,[self bridgeIdentity:manifest].UTF8String,4,1};
         ortts_engine *engine=NULL; ortts_audio *audio=NULL; int status=ortts_engine_create(&c,&engine);
         if (status) { [self finish:[NSString stringWithUTF8String:ortts_last_error()]]; return; }
@@ -309,9 +671,9 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
             memcpy(buffer.floatChannelData[0],ortts_audio_samples(audio),buffer.frameLength*sizeof(float));
             NSError *error=nil; AVAudioFile *file=[[AVAudioFile alloc] initForWriting:[Documents() URLByAppendingPathComponent:@"ortts-output.caf"] settings:format.settings error:&error];
             if (!file || ![file writeFromBuffer:buffer error:&error]) message=error.localizedDescription ?: @"保存音频失败";
-            else { [NSUserDefaults.standardUserDefaults setObject:@"ortts-output.caf" forKey:@"ortts.lastTts"]; double seconds=buffer.frameLength/format.sampleRate; message=[NSString stringWithFormat:@"完成 · 音频 %.2fs · 合成 %.2fs · RTF %.2f",seconds,metrics.api_ms/1000,seconds>0?metrics.api_ms/1000/seconds:0]; }
+            else { [NSUserDefaults.standardUserDefaults setObject:@"ortts-output.caf" forKey:@"ortts.lastTts"]; double seconds=buffer.frameLength/format.sampleRate; message=[NSString stringWithFormat:OrTTSText(@"完成 · 音频 %.2fs · 合成 %.2fs · RTF %.2f",@"Done · Audio %.2fs · Synth %.2fs · RTF %.2f"),seconds,metrics.api_ms/1000,seconds>0?metrics.api_ms/1000/seconds:0]; }
         }
-        BOOL play=!status && !self.cancelled && [message hasPrefix:@"完成"];
+        BOOL play=!status && !self.cancelled && ([message hasPrefix:@"完成"] || [message hasPrefix:@"Done"]);
         if (self.cancelled) message=@"合成已停止";
         [_lock lock]; self->_engine=NULL; ortts_engine_free(engine); [_lock unlock]; ortts_audio_free(audio);
         dispatch_async(dispatch_get_main_queue(), ^{ [self setWorking:NO]; self.status.text=message; NSLog(@"OrTTS result: %@",message); if (play && !self.cancelled) [self.stream finish]; else [self.stream stop]; });
@@ -322,8 +684,9 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
     NSString*text=[self.text.text copy],*variant=[self selectedVariant],*voiceID=[self selectedVoice];[self setWorking:YES];
     dispatch_async(OrTTSDemoQueue(),^{OrTTSPerformWithStack(^{
         NSURL*root=[self modelRoot];NSData*data=ManifestData(root);NSDictionary*manifest=OrTTSVerifiedOwnModelManifest(data,self.ownModel);NSArray*entries=[self entries:manifest variant:variant];int status=entries?ORTTS_OK:ORTTS_INVALID;NSString*failure=entries?nil:@"Model manifest missing or untrusted";
+        if(!status && [variant isEqual:@"P3"] && [OrTTSDemoSchedule(self.ownModel, manifest) isEqual:@"four_round"] && OrTTSDemoEngineFeatureVersion() < 2){status=ORTTS_INVALID;failure=@"极速版 v0.5-g4（schedule=four_round）需要 ortts-engine >= v0.5.0，请升级 v0.5.0 引擎";}
         for(NSDictionary*entry in entries)if(self.cancelled)break;else if(!Valid([root URLByAppendingPathComponent:entry[@"path"]],entry)){status=ORTTS_INVALID;failure=@"Model asset SHA validation failed";break;}
-        NSString*speaker=[[root URLByAppendingPathComponent:[NSString stringWithFormat:@"voices/%@.f32",voiceID]] path];ortts_config c={sizeof(c),root.path.UTF8String,variant.UTF8String,speaker.UTF8String,[self bridgeIdentity:manifest].UTF8String,4,1};ortts_engine*engine=NULL;NSMutableArray*runs=[NSMutableArray new];
+        NSString*speaker=[voiceID isEqual:@"__cloned__"] ? [self clonedVoiceURL].path : [[root URLByAppendingPathComponent:[NSString stringWithFormat:@"voices/%@.f32",voiceID]] path];ortts_config c={sizeof(c),root.path.UTF8String,variant.UTF8String,speaker.UTF8String,[self bridgeIdentity:manifest].UTF8String,4,1};ortts_engine*engine=NULL;NSMutableArray*runs=[NSMutableArray new];
         if(self.cancelled){status=ORTTS_CANCELLED;failure=@"Cancelled";}if(!status){status=ortts_engine_create(&c,&engine);if(status)failure=[NSString stringWithUTF8String:ortts_last_error()];}
         [self->_lock lock];self->_engine=engine;[self->_lock unlock];
         for(NSUInteger i=0;!status&&i<count;i++){@autoreleasepool{

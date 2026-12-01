@@ -1,6 +1,7 @@
 """Explicit ctypes ABI1 binding. Create/use/close on one worker thread."""
 import ctypes as C
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import os
 import sys
@@ -45,6 +46,22 @@ def supports_four_round(library=None):
     if override == "0":
         return False
     path = Path(library) if library else default_library()
+    for manifest in (path.parent.parent / "runtime.json", path.parent / "runtime.json"):
+        try:
+            doc = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and isinstance(doc.get("p3_four_round"), bool):
+            return bool(doc["p3_four_round"])
+    try:
+        lib = C.CDLL(str(path.resolve()))
+        if hasattr(lib, "ortts_engine_feature_version"):
+            fn = lib.ortts_engine_feature_version
+            fn.argtypes, fn.restype = [], C.c_uint32
+            if fn() >= 2:
+                return True
+    except OSError:
+        pass
     try:
         return PACKAGES["FourRound"][2].encode("ascii") in path.read_bytes()
     except OSError:
@@ -87,6 +104,7 @@ class Engine:
             fn.argtypes, fn.restype = args, result
         if self.lib.ortts_abi_version() != 1:
             raise RuntimeError("不支持的 OrTTS ABI（需要 ABI1）")
+        self.four_round_supported = supports_four_round(library)
         self.cooperative_cancel = False
         self.cancellable_create = False
         if hasattr(self.lib, "ortts_cooperative_cancel_version"):
@@ -104,6 +122,20 @@ class Engine:
                 fn = getattr(self.lib, name)
                 fn.argtypes, fn.restype = args, result
             self.cancellable_create = True
+        self.has_set_speaker = hasattr(self.lib, "ortts_engine_set_speaker")
+        if self.has_set_speaker:
+            self.lib.ortts_engine_set_speaker.argtypes = [C.c_void_p, C.c_char_p]
+            self.lib.ortts_engine_set_speaker.restype = C.c_int
+        optional_clone = {
+            "ortts_engine_speaker_dimension": ([C.c_void_p], C.c_size_t),
+            "ortts_engine_clone_speaker": ([C.c_void_p, C.POINTER(C.c_float), C.c_size_t, C.c_int32, C.c_int32, C.c_char_p, C.c_int32], C.c_int),
+            "ortts_engine_clone_speaker_wav": ([C.c_void_p, C.c_char_p, C.c_char_p, C.c_int32], C.c_int),
+        }
+        self.supports_clone = all(hasattr(self.lib, name) for name in optional_clone)
+        if self.supports_clone:
+            for name, (args, result) in optional_clone.items():
+                fn = getattr(self.lib, name)
+                fn.argtypes, fn.restype = args, result
 
     def _owner(self):
         if threading.get_ident() != self.owner:
@@ -118,15 +150,39 @@ class Engine:
 
     def load(self, pack, variant="P3", voice="female", threads=4, streaming=False, cancel=None):
         self._owner()
-        if variant not in pack.variants or voice not in pack.voices or not 1 <= threads <= 8:
-            raise ValueError("当前模型不支持所选变体、音色或线程数")
-        key = (pack.root, pack.manifest_sha256, variant, voice, threads, streaming)
+        voice_str = str(voice)
+        if voice_str.lower().endswith(".f32"):
+            speaker_file = Path(voice_str).resolve()
+            if not speaker_file.is_file():
+                raise FileNotFoundError(f"找不到自定义音色文件：{speaker_file}")
+            voice_key = str(speaker_file)
+            if variant not in pack.variants or not 1 <= threads <= 8:
+                raise ValueError("当前模型不支持所选变体或线程数")
+        else:
+            if variant not in pack.variants or voice_str not in pack.voices or not 1 <= threads <= 8:
+                raise ValueError("当前模型不支持所选变体、音色或线程数")
+            speaker_file = pack.root / "voices" / f"{voice_str}.f32"
+            voice_key = voice_str
+        if variant == "P3" and getattr(pack, "predictor_schedule", "serial") == "four_round" and not self.four_round_supported:
+            raise RuntimeError("极速版 v0.5-g4（schedule=four_round）需要 ortts-engine >= v0.5.0，请升级 v0.5.0 引擎")
+        key = (pack.root, pack.manifest_sha256, variant, voice_key, threads, streaming)
         if self.key == key:
+            return
+        if (
+            self.handle
+            and self.key is not None
+            and (self.key[0], self.key[1], self.key[2], self.key[4], self.key[5]) == (pack.root, pack.manifest_sha256, variant, threads, streaming)
+            and getattr(self, "has_set_speaker", False)
+            and (cancel is None or not cancel.is_set())
+        ):
+            self._check(self.lib.ortts_engine_set_speaker(self.handle, os.fsencode(speaker_file)))
+            with self.lock:
+                self.key = key
             return
         self.close()
         # Config owns its bytes through the synchronous create call.
         cfg = Config(C.sizeof(Config), os.fsencode(pack.root), variant.encode(),
-                     os.fsencode(pack.root / "voices" / f"{voice}.f32"),
+                     os.fsencode(speaker_file),
                       pack.bridge_sha256.encode(), threads, int(streaming))
         handle = C.c_void_p()
         if cancel is not None and cancel.is_set():
@@ -197,6 +253,44 @@ class Engine:
         finally:
             if result:
                 self.lib.ortts_audio_free(result)
+
+    def speaker_dimension(self):
+        self._owner()
+        if not self.handle or not getattr(self, "supports_clone", False):
+            raise RuntimeError("当前运行时不支持音色克隆，请更新 ortts-engine >= v0.5.0")
+        dim = self.lib.ortts_engine_speaker_dimension(self.handle)
+        if dim not in (1024, 2048):
+            raise RuntimeError(f"异常音色维度：{dim}")
+        return int(dim)
+
+    def clone_speaker_wav(self, wav_path, output_f32=None, activate=True):
+        self._owner()
+        if not self.handle or not getattr(self, "supports_clone", False):
+            raise RuntimeError("当前运行时不支持音色克隆，请更新 ortts-engine >= v0.5.0")
+        wav_bytes = os.fsencode(Path(wav_path).resolve())
+        out_path = Path(output_f32).resolve() if output_f32 else None
+        out_bytes = os.fsencode(out_path) if out_path else None
+        self._check(self.lib.ortts_engine_clone_speaker_wav(self.handle, wav_bytes, out_bytes, int(bool(activate))))
+        if activate and self.key is not None:
+            voice_key = str(out_path) if out_path else "__cloned_memory__"
+            with self.lock:
+                self.key = (self.key[0], self.key[1], self.key[2], voice_key, self.key[4], self.key[5])
+
+    def clone_speaker_pcm(self, pcm_f32_bytes, sample_rate, channels=1, output_f32=None, activate=True):
+        self._owner()
+        if not self.handle or not getattr(self, "supports_clone", False):
+            raise RuntimeError("当前运行时不支持音色克隆，请更新 ortts-engine >= v0.5.0")
+        if channels not in (1, 2) or not pcm_f32_bytes or len(pcm_f32_bytes) % (4 * channels) != 0:
+            raise ValueError("参考 PCM 数据必须是 1 或 2 声道的 F32 数组")
+        frames = len(pcm_f32_bytes) // (4 * channels)
+        buf = (C.c_float * (frames * channels)).from_buffer_copy(pcm_f32_bytes)
+        out_path = Path(output_f32).resolve() if output_f32 else None
+        out_bytes = os.fsencode(out_path) if out_path else None
+        self._check(self.lib.ortts_engine_clone_speaker(self.handle, buf, frames, int(sample_rate), int(channels), out_bytes, int(bool(activate))))
+        if activate and self.key is not None:
+            voice_key = str(out_path) if out_path else "__cloned_memory__"
+            with self.lock:
+                self.key = (self.key[0], self.key[1], self.key[2], voice_key, self.key[4], self.key[5])
 
     def cancel(self):
         # Only cross-thread operation; lock excludes free/replacement, not inference.

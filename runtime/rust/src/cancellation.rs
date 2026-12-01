@@ -35,6 +35,54 @@ pub(crate) type SetSpeakerExFn =
 pub(crate) type SetSpeakerVecFn = unsafe extern "C" fn(*mut c_void, *const f32, usize) -> i32;
 pub(crate) type SetSpeakerVecExFn =
     unsafe extern "C" fn(*mut c_void, *const f32, usize, *const RawExecPolicy) -> i32;
+pub(crate) type SpeakerDimFn = unsafe extern "C" fn(*const c_void) -> usize;
+pub(crate) type ExtractSpeakerVecFn = unsafe extern "C" fn(
+    *mut c_void,
+    *const f32,
+    usize,
+    i32,
+    i32,
+    *mut f32,
+    usize,
+) -> i32;
+pub(crate) type ExtractSpeakerVecExFn = unsafe extern "C" fn(
+    *mut c_void,
+    *const f32,
+    usize,
+    i32,
+    i32,
+    *mut f32,
+    usize,
+    *const RawExecPolicy,
+) -> i32;
+pub(crate) type CloneSpeakerFn = unsafe extern "C" fn(
+    *mut c_void,
+    *const f32,
+    usize,
+    i32,
+    i32,
+    *const std::ffi::c_char,
+    i32,
+) -> i32;
+pub(crate) type CloneSpeakerExFn = unsafe extern "C" fn(
+    *mut c_void,
+    *const f32,
+    usize,
+    i32,
+    i32,
+    *const std::ffi::c_char,
+    i32,
+    *const RawExecPolicy,
+) -> i32;
+pub(crate) type CloneSpeakerWavFn =
+    unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, *const std::ffi::c_char, i32) -> i32;
+pub(crate) type CloneSpeakerWavExFn = unsafe extern "C" fn(
+    *mut c_void,
+    *const std::ffi::c_char,
+    *const std::ffi::c_char,
+    i32,
+    *const RawExecPolicy,
+) -> i32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CancelMode {
@@ -75,6 +123,13 @@ pub(crate) struct Api {
     pub(crate) set_speaker_ex: Option<SetSpeakerExFn>,
     pub(crate) set_speaker_vector: Option<SetSpeakerVecFn>,
     pub(crate) set_speaker_vector_ex: Option<SetSpeakerVecExFn>,
+    pub(crate) speaker_dimension: Option<SpeakerDimFn>,
+    pub(crate) extract_speaker_vector: Option<ExtractSpeakerVecFn>,
+    pub(crate) extract_speaker_vector_ex: Option<ExtractSpeakerVecExFn>,
+    pub(crate) clone_speaker: Option<CloneSpeakerFn>,
+    pub(crate) clone_speaker_ex: Option<CloneSpeakerExFn>,
+    pub(crate) clone_speaker_wav: Option<CloneSpeakerWavFn>,
+    pub(crate) clone_speaker_wav_ex: Option<CloneSpeakerWavExFn>,
 }
 
 impl Api {
@@ -221,6 +276,28 @@ fn discover() -> Api {
             "ortts_engine_set_speaker_vector_ex",
             SetSpeakerVecExFn
         );
+        let speaker_dimension =
+            resolve_symbol!(image, "ortts_engine_speaker_dimension", SpeakerDimFn);
+        let extract_speaker_vector = resolve_symbol!(
+            image,
+            "ortts_engine_extract_speaker_vector",
+            ExtractSpeakerVecFn
+        );
+        let extract_speaker_vector_ex = resolve_symbol!(
+            image,
+            "ortts_engine_extract_speaker_vector_ex",
+            ExtractSpeakerVecExFn
+        );
+        let clone_speaker = resolve_symbol!(image, "ortts_engine_clone_speaker", CloneSpeakerFn);
+        let clone_speaker_ex =
+            resolve_symbol!(image, "ortts_engine_clone_speaker_ex", CloneSpeakerExFn);
+        let clone_speaker_wav =
+            resolve_symbol!(image, "ortts_engine_clone_speaker_wav", CloneSpeakerWavFn);
+        let clone_speaker_wav_ex = resolve_symbol!(
+            image,
+            "ortts_engine_clone_speaker_wav_ex",
+            CloneSpeakerWavExFn
+        );
         let new = resolve_symbol!(image, "ortts_cancel_token_create", CreateToken);
         let request = resolve_symbol!(image, "ortts_cancel_token_request", TokenFn);
         let free = resolve_symbol!(image, "ortts_cancel_token_free", TokenFn);
@@ -243,6 +320,13 @@ fn discover() -> Api {
                 set_speaker_ex,
                 set_speaker_vector,
                 set_speaker_vector_ex,
+                speaker_dimension,
+                extract_speaker_vector,
+                extract_speaker_vector_ex,
+                clone_speaker,
+                clone_speaker_ex,
+                clone_speaker_wav,
+                clone_speaker_wav_ex,
             }
         } else {
             Api {
@@ -251,6 +335,13 @@ fn discover() -> Api {
                 set_speaker_ex,
                 set_speaker_vector,
                 set_speaker_vector_ex,
+                speaker_dimension,
+                extract_speaker_vector,
+                extract_speaker_vector_ex,
+                clone_speaker,
+                clone_speaker_ex,
+                clone_speaker_wav,
+                clone_speaker_wav_ex,
                 ..Api::default()
             }
         }

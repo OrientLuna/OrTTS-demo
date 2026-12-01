@@ -183,7 +183,6 @@ inline std::string resolve_p3_schedule(const std::string&root,const std::string&
     }
    }
   }
-  break;
  }
  auto p3cfg=fs::path(root)/"P3/predictor/config.json";
  if(fs::is_regular_file(p3cfg)) {

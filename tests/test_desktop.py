@@ -149,6 +149,8 @@ class ModelTests(TestCase):
             verify_pack(self.root, "FourRound")
 
     def test_available_packages_and_four_round_library_gate(self):
+        self.assertIn("G4", available_packages(False))
+        self.assertIn("G4", available_packages(True))
         self.assertNotIn("FourRound", available_packages(False))
         self.assertIn("FourRound", available_packages(True))
         plain = self.root / "plain.dylib"
@@ -160,10 +162,33 @@ class ModelTests(TestCase):
             self.assertFalse(supports_four_round(plain))
             self.assertTrue(supports_four_round(enabled))
             self.assertFalse(supports_four_round(self.root / "missing.dylib"))
+            (self.root / "runtime.json").write_text(json.dumps({"p3_four_round": True}), encoding="utf-8")
+            self.assertTrue(supports_four_round(plain))
+            (self.root / "runtime.json").write_text(json.dumps({"p3_four_round": False}), encoding="utf-8")
+            self.assertFalse(supports_four_round(plain))
+            (self.root / "runtime.json").unlink()
         with mock.patch.dict(os.environ, {"ORTTS_ENABLE_P3_FOUR_ROUND": "0"}):
             self.assertFalse(supports_four_round(enabled))
         with mock.patch.dict(os.environ, {"ORTTS_ENABLE_P3_FOUR_ROUND": "1"}):
             self.assertTrue(supports_four_round(plain))
+
+    def test_g4_predictor_schedule_and_upgrade_prompt(self):
+        self.trust_manifest(
+            package="G4",
+            transform=lambda d: d["runtime"].update({"predictor": {"schedule": "four_round"}}),
+        )
+        pack = verify_pack(self.root, "G4")
+        self.assertEqual(pack.predictor_schedule, "four_round")
+        (self.root / "model.json").write_bytes((self.root / "DOWNLOAD_MANIFEST.json").read_bytes())
+        pack2 = verify_pack(self.root, "G4")
+        self.assertEqual(pack2.predictor_schedule, "four_round")
+        fake_engine = SimpleNamespace(
+            owner=threading.get_ident(),
+            four_round_supported=False,
+            _owner=lambda: None,
+        )
+        with self.assertRaisesRegex(RuntimeError, "v0\\.5\\.0"):
+            Engine.load(fake_engine, pack2, variant="P3", voice="female", threads=4)
 
 
 class AudioAndABITests(TestCase):
@@ -339,6 +364,49 @@ class CancellationHostTests(TestCase):
         engine.lib.ortts_cancel_token_create.assert_not_called()
         engine.lib.ortts_engine_free.assert_not_called()
         self.assertEqual(engine.handle.value, 99)
+
+    def test_worker_prunes_previous_synthesized_wavs(self):
+        with TemporaryDirectory(prefix="ortts-worker-prune-") as tmp:
+            out_dir = Path(tmp) / "outputs"
+            out_dir.mkdir()
+            old_wav = out_dir / "ortts-1000.wav"
+            old_wav.write_bytes(b"stale")
+            pack_dir = Path(tmp) / "pack"
+            pack_dir.mkdir()
+            fake_pack = SimpleNamespace(
+                root=pack_dir,
+                package="S15",
+                manifest_sha256="a" * 64,
+                bridge_sha256="b" * 64,
+                voices=("female",),
+                variants=("P3",),
+                unchanged=lambda: True,
+            )
+            fake_audio = Audio(f32=struct.pack("4f", 0.1, -0.1, 0.2, -0.2), sample_rate=24000, api_ms=12.0)
+            fake_engine = mock.Mock()
+            fake_engine.handle = ctypes.c_void_p(7)
+            fake_engine.loads = 1
+            fake_engine.synthesize.return_value = fake_audio
+            with mock.patch("desktop.worker.verify_pack", return_value=fake_pack), \
+                 mock.patch("desktop.worker.Engine", return_value=fake_engine):
+                worker = Worker(out_dir)
+                try:
+                    worker.submit("import", directory=str(pack_dir), package="S15")
+                    worker.submit("synthesize", text="你好", variant="P3", voice="female", threads=4)
+                    worker.submit("synthesize", text="再见", variant="P3", voice="female", threads=4)
+                    events = []
+                    done_count = 0
+                    while done_count < 3:
+                        ev, val = worker.events.get(timeout=5)
+                        events.append((ev, val))
+                        if ev == "done":
+                            done_count += 1
+                    wavs = list(out_dir.glob("ortts-*.wav"))
+                    self.assertEqual(len(wavs), 1)
+                    self.assertNotEqual(wavs[0], old_wav)
+                finally:
+                    worker.shutdown()
+                    worker.thread.join(timeout=5)
 
 
 if __name__ == "__main__":

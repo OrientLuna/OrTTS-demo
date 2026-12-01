@@ -111,9 +111,43 @@ class Worker:
                         if self.cancelled.is_set():
                             path.unlink(missing_ok=True)
                             raise Cancelled("已停止")
+                        for old in self.output_dir.glob("ortts-*.wav"):
+                            if old != path:
+                                old.unlink(missing_ok=True)
                         self.events.put(("audio", {"path": path, "seconds": len(audio.f32) / 4 / audio.sample_rate,
                                                    "api_ms": audio.api_ms, "loads": self.engine.loads,
                                                    "first_pcm_ms": audio.first_pcm_ms, "chunks": audio.chunks}))
+                    elif action == "clone_wav":
+                        if pack is None:
+                            raise ValueError("请先校验并导入本地模型目录")
+                        if not pack.unchanged():
+                            if self.engine:
+                                self.engine.close()
+                            pack = verify_pack(pack.root, pack.package, self._status, self.cancelled)
+                        if self.cancelled.is_set():
+                            raise Cancelled("已停止")
+                        if self.engine is None:
+                            engine = Engine(self.library)
+                            with self.engine_lock:
+                                self.engine = engine
+                        self._status("加载模型并提取参考音色特征…")
+                        base_voice = args.get("base_voice") or pack.voices[0]
+                        self.engine.load(pack, args["variant"], base_voice, args["threads"],
+                                         streaming=self.pcm_sink is not None, cancel=self.cancelled)
+                        dim = self.engine.speaker_dimension()
+                        custom_dir = self.output_dir.parent / "custom_voices"
+                        custom_dir.mkdir(parents=True, exist_ok=True)
+                        for stale in custom_dir.glob("cloned-*.f32"):
+                            if stale.name != f"cloned-{dim}.f32":
+                                stale.unlink(missing_ok=True)
+                        custom_path = custom_dir / f"cloned-{dim}.f32"
+                        cleanup_wav = args.get("cleanup_wav")
+                        try:
+                            self.engine.clone_speaker_wav(args["wav_path"], custom_path, activate=True)
+                        finally:
+                            if cleanup_wav:
+                                Path(cleanup_wav).unlink(missing_ok=True)
+                        self.events.put(("cloned", {"path": custom_path, "dim": dim}))
                     else:
                         raise ValueError(f"未知任务：{action}")
                 except Cancelled:

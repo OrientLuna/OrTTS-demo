@@ -10,15 +10,14 @@ use std::path::Path;
 
 #[test]
 fn runtime_reports_incremental_capabilities() {
-    assert_eq!(
-        engine_feature_version(),
-        2,
-        "Expected ORTTS_AUDIOCPP_PER_REQUEST_SPEAKER=1 (v1.2)"
+    assert!(
+        engine_feature_version() >= 3,
+        "Expected ORTTS_AUDIOCPP_PER_REQUEST_SPEAKER=1 (v1.3+)"
     );
     if speech::abi_version() > 0 {
         let caps = speech::runtime_capabilities();
         assert_eq!(caps.abi_version, 1);
-        assert_eq!(caps.engine_feature_version, 2);
+        assert!(caps.engine_feature_version >= 2);
         let own = caps
             .tts
             .iter()
@@ -147,4 +146,26 @@ fn real_own_model_hot_speaker_switch_and_speed() {
     engine.set_speaker_vector(&female_vec).unwrap();
     let a_set_female = engine.synthesize("你好。", 42, 128).unwrap();
     assert_eq!(a_set_female.pcm, a_female.pcm);
+
+    // 6. Voice cloning from reference WAV + exporting custom .f32
+    let speaker_dim = engine.speaker_dimension().unwrap();
+    assert_eq!(speaker_dim, 1024);
+    let ref_wav = std::path::Path::new(&root).join("voices/male.wav");
+    if ref_wav.exists() {
+        let cloned_f32 = std::env::temp_dir().join("ortts_sdk_cloned_male.f32");
+        let _ = std::fs::remove_file(&cloned_f32);
+        engine
+            .clone_speaker_wav(
+                ref_wav.to_str().unwrap(),
+                Some(cloned_f32.to_str().unwrap()),
+                true,
+            )
+            .unwrap();
+        let bytes = std::fs::read(&cloned_f32).unwrap();
+        assert_eq!(bytes.len(), speaker_dim * 4);
+        let a_cloned = engine.synthesize("你好。", 42, 128).unwrap();
+        assert!(!a_cloned.pcm.is_empty());
+        let _ = std::fs::remove_file(&cloned_f32);
+        engine.set_speaker_vector(&female_vec).unwrap();
+    }
 }

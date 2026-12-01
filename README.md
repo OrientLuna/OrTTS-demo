@@ -1,5 +1,7 @@
 <p align="center"><img src="assets/brand/ortts-icon.png" width="128" alt="OrTTS 三色语音积木" /></p>
 
+<p align="center"><b>简体中文</b> | <a href="README_EN.md">English</a></p>
+
 # OrTTS-demo
 
 **OrTTS 的端侧语音合成与识别 Demo 及可嵌入运行时，所有模型均在设备本地离线运行。**

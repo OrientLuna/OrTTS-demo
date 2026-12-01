@@ -1,6 +1,7 @@
 use std::{
     ffi::{c_char, c_void, CStr, CString},
     marker::PhantomData,
+    path::Path,
     ptr,
     rc::Rc,
 };
@@ -45,6 +46,23 @@ struct RequestV1_2 {
     speed: f32,
     language: *const c_char,
 }
+#[repr(C)]
+struct RequestV1_3 {
+    struct_size: u32,
+    text: *const c_char,
+    seed: u64,
+    max_tokens: i32,
+    speaker_f32: *const c_char,
+    speaker_vector: *const f32,
+    speaker_dim: usize,
+    speed: f32,
+    language: *const c_char,
+    reference_pcm: *const f32,
+    reference_frames: usize,
+    reference_sample_rate: i32,
+    reference_channels: i32,
+    save_speaker_f32: *const c_char,
+}
 
 /// Optional per-request speaker override for [`Engine`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,12 +71,22 @@ pub enum SpeakerOverride<'a> {
     Vector(&'a [f32]),
 }
 
+/// Optional per-request reference audio for zero-shot voice cloning (`v1.3+`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReferenceAudio<'a> {
+    pub pcm: &'a [f32],
+    pub sample_rate: i32,
+    pub channels: i32,
+}
+
 /// Extended synthesis options for [`Engine::synthesize_with_options`] and [`Engine::stream_with_options`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SynthesizeOptions<'a> {
     pub speaker: Option<SpeakerOverride<'a>>,
     pub speed: Option<f32>,
     pub language: Option<&'a str>,
+    pub reference: Option<ReferenceAudio<'a>>,
+    pub save_speaker_f32: Option<&'a str>,
 }
 
 impl<'a> SynthesizeOptions<'a> {
@@ -67,6 +95,8 @@ impl<'a> SynthesizeOptions<'a> {
             speaker: None,
             speed: None,
             language: None,
+            reference: None,
+            save_speaker_f32: None,
         }
     }
     pub const fn with_speaker_path(mut self, path: &'a str) -> Self {
@@ -85,9 +115,26 @@ impl<'a> SynthesizeOptions<'a> {
         self.language = Some(language);
         self
     }
+    pub const fn with_reference_audio(
+        mut self,
+        pcm: &'a [f32],
+        sample_rate: i32,
+        channels: i32,
+    ) -> Self {
+        self.reference = Some(ReferenceAudio {
+            pcm,
+            sample_rate,
+            channels,
+        });
+        self
+    }
+    pub const fn with_save_speaker_f32(mut self, path: &'a str) -> Self {
+        self.save_speaker_f32 = Some(path);
+        self
+    }
 }
 
-/// Additive feature capability version for `ortts_engine_*` (`0`: legacy v1, `1`: v1.1 speaker/speed, `2`: v1.2 language routing & c0 guard).
+/// Additive feature capability version for `ortts_engine_*` (`0`: legacy v1, `1`: v1.1 speaker/speed, `2`: v1.2 language routing & c0 guard, `3`: v1.3 voice cloning & .f32 export).
 pub fn engine_feature_version() -> u32 {
     cancellation::api().feature_version
 }
@@ -252,6 +299,139 @@ impl Error {
         check_with(status, ortts_last_error)
     }
 }
+
+/// Default ModelScope v0.5.0 catalog constants and `runtime.predictor.schedule` detection.
+pub mod catalog {
+    use super::Error;
+    use std::{fs, path::Path};
+
+    pub const REPO_MANIFEST_URL: &str =
+        "https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/v0.5.0/MANIFEST.json";
+    pub const V05_S15_MANIFEST_URL: &str =
+        "https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/v0.5.0/variants/v0.5-s15/DOWNLOAD_MANIFEST.json";
+    pub const V05_S15_MANIFEST_SHA256: &str =
+        "86291b6f370c60c4703280eed3f596d15bad8ee65dc18074093a87759a74124a";
+    pub const V05_S15_BYTES: u64 = 1_270_389_143;
+
+    pub const V05_G4_MANIFEST_URL: &str =
+        "https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/v0.5.0/variants/v0.5-g4/DOWNLOAD_MANIFEST.json";
+    pub const V05_G4_MANIFEST_SHA256: &str =
+        "46d8330a7586be9d9eb11639d51e902e4d222675bf524bf18f7b10f6540f0fd8";
+    pub const V05_G4_BYTES: u64 = 1_270_389_142;
+
+    pub const V05_P5_MANIFEST_URL: &str =
+        "https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/v0.5.0/variants/v0.5-p5/DOWNLOAD_MANIFEST.json";
+    pub const V05_P5_MANIFEST_SHA256: &str =
+        "75f2b0fd661107836d1b2ef5e80006c4bb4ac8afa2a6c4a6f2964e9467fe8b76";
+    pub const V05_P5_BYTES: u64 = 1_157_307_561;
+
+    pub const DEFAULT_MANIFEST_URL: &str = V05_S15_MANIFEST_URL;
+    pub const DEFAULT_MANIFEST_SHA256: &str = V05_S15_MANIFEST_SHA256;
+    pub const DEFAULT_BYTES: u64 = V05_S15_BYTES;
+
+    /// Canonicalize a predictor schedule name (`serial`, `four_round`, `official_12hz_p5`).
+    pub fn normalize_p3_schedule(raw: &str) -> Result<&'static str, Error> {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        match trimmed.as_str() {
+            "" | "serial" | "serial_15" | "s15" | "p3_serial" | "bridge_serial" => Ok("serial"),
+            "four_round" | "4round" | "four-round" | "4-round" | "grouped" | "g4" => {
+                Ok("four_round")
+            }
+            "official_12hz_p5" | "official_12hz" | "official-12hz-p5" | "official" | "p5_official" => {
+                Ok("official_12hz_p5")
+            }
+            _ => Err(Error::InvalidInput(format!(
+                "Unsupported P3 predictor schedule: {raw}"
+            ))),
+        }
+    }
+
+    fn json_string_after_key(json: &str, key: &str) -> Option<String> {
+        let needle = format!("\"{key}\"");
+        let mut search_from = 0usize;
+        while let Some(rel) = json[search_from..].find(&needle) {
+            let mut idx = search_from + rel + needle.len();
+            let bytes = json.as_bytes();
+            while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+                idx += 1;
+            }
+            if idx < bytes.len() && bytes[idx] == b':' {
+                idx += 1;
+                while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+                    idx += 1;
+                }
+                if idx < bytes.len() && bytes[idx] == b'"' {
+                    idx += 1;
+                    let mut out = String::new();
+                    while idx < bytes.len() {
+                        match bytes[idx] {
+                            b'\\' if idx + 1 < bytes.len() => {
+                                out.push(bytes[idx + 1] as char);
+                                idx += 2;
+                            }
+                            b'"' => return Some(out),
+                            b => {
+                                out.push(b as char);
+                                idx += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            search_from += rel + needle.len();
+        }
+        None
+    }
+
+    fn json_schedule_from_text(json: &str) -> Option<Result<&'static str, Error>> {
+        for key in ["schedule", "p3_schedule", "predictor_schedule"] {
+            if let Some(val) = json_string_after_key(json, key) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return Some(normalize_p3_schedule(trimmed));
+                }
+            }
+        }
+        None
+    }
+
+    /// Detect the effective predictor schedule for a local model pack directory.
+    pub fn detect_predictor_schedule(root: &Path, variant: &str) -> Result<String, Error> {
+        if let Ok(env_val) = std::env::var("ORTTS_P3_SCHEDULE") {
+            let trimmed = env_val.trim();
+            if !trimmed.is_empty() {
+                return normalize_p3_schedule(trimmed).map(str::to_owned);
+            }
+        }
+        if variant != "P3" {
+            return Ok("serial".to_owned());
+        }
+        for rel in [
+            "model.json",
+            "download-manifest.json",
+            "DOWNLOAD_MANIFEST.json",
+            "P3/predictor/config.json",
+        ] {
+            if let Ok(text) = fs::read_to_string(root.join(rel)) {
+                if let Some(parsed) = json_schedule_from_text(&text) {
+                    return parsed.map(str::to_owned);
+                }
+            }
+        }
+        Ok("serial".to_owned())
+    }
+
+    /// Require `ortts-engine >= v0.5.0` (feature_version >= 2) for `schedule=four_round`.
+    pub fn check_schedule_support(schedule: &str, feature_version: u32) -> Result<(), Error> {
+        if schedule == "four_round" && feature_version < 2 {
+            return Err(Error::InvalidInput(
+                "极速版 v0.5-g4（schedule=four_round）需要 ortts-engine >= v0.5.0，请升级 v0.5.0 引擎 (Model requires schedule=four_round; upgrade ortts-engine to >= v0.5.0)".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub mod cancellation;
 use cancellation::{Operation, Task};
 pub struct Audio {
@@ -330,6 +510,8 @@ impl Engine {
         if unsafe { ortts_abi_version() } != 1 {
             return Err(Error::UnsupportedAbi);
         }
+        let schedule = catalog::detect_predictor_schedule(Path::new(root), variant)?;
+        catalog::check_schedule_support(&schedule, engine_feature_version())?;
         let root = CString::new(root).map_err(|e| Error::InvalidInput(e.to_string()))?;
         let variant = CString::new(variant).map_err(|e| Error::InvalidInput(e.to_string()))?;
         let speaker = speaker
@@ -447,6 +629,200 @@ impl Engine {
                     return Err(Error::UnsupportedAbi);
                 };
                 f(raw, vector.as_ptr(), vector.len())
+            } else {
+                return Err(Error::UnsupportedAbi);
+            }
+        };
+        Error::status(status)
+    }
+    /// Expected F32 speaker embedding element count for the loaded model (`1024` or `2048`).
+    pub fn speaker_dimension(&self) -> Result<usize, Error> {
+        let Some(f) = cancellation::api().speaker_dimension else {
+            return Err(Error::UnsupportedAbi);
+        };
+        let dim = unsafe { f(self.raw) };
+        if dim == 0 {
+            Err(Error::InvalidInput("Invalid engine handle".into()))
+        } else {
+            Ok(dim)
+        }
+    }
+    /// Extract an in-memory normalized speaker embedding vector from reference PCM audio.
+    pub fn extract_speaker_vector(
+        &mut self,
+        pcm: &[f32],
+        sample_rate: i32,
+        channels: i32,
+    ) -> Result<Vec<f32>, Error> {
+        self.extract_speaker_vector_ex(pcm, sample_rate, channels, &ExecPolicy::default())
+    }
+    /// Extract an in-memory normalized speaker embedding vector with an explicit [`ExecPolicy`].
+    pub fn extract_speaker_vector_ex(
+        &mut self,
+        pcm: &[f32],
+        sample_rate: i32,
+        channels: i32,
+        policy: &ExecPolicy,
+    ) -> Result<Vec<f32>, Error> {
+        validate_exec_policy(policy)?;
+        let frames = validate_reference_pcm(pcm, sample_rate, channels)?;
+        let dim = self.speaker_dimension()?;
+        let mut out = vec![0.0f32; dim];
+        let api = cancellation::api();
+        let raw_policy = RawExecPolicy::from(policy);
+        let status = unsafe {
+            if let Some(f) = api.extract_speaker_vector_ex {
+                f(
+                    self.raw,
+                    pcm.as_ptr(),
+                    frames,
+                    sample_rate,
+                    channels,
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &raw_policy,
+                )
+            } else if policy.is_default() {
+                let Some(f) = api.extract_speaker_vector else {
+                    return Err(Error::UnsupportedAbi);
+                };
+                f(
+                    self.raw,
+                    pcm.as_ptr(),
+                    frames,
+                    sample_rate,
+                    channels,
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            } else {
+                return Err(Error::UnsupportedAbi);
+            }
+        };
+        Error::status(status)?;
+        Ok(out)
+    }
+    /// Clone voice from interleaved F32 PCM audio, optionally exporting `.f32` and/or activating on engine.
+    pub fn clone_speaker(
+        &mut self,
+        pcm: &[f32],
+        sample_rate: i32,
+        channels: i32,
+        output_f32: Option<&str>,
+        activate: bool,
+    ) -> Result<(), Error> {
+        self.clone_speaker_ex(
+            pcm,
+            sample_rate,
+            channels,
+            output_f32,
+            activate,
+            &ExecPolicy::default(),
+        )
+    }
+    /// Clone voice from interleaved F32 PCM audio with an explicit [`ExecPolicy`].
+    pub fn clone_speaker_ex(
+        &mut self,
+        pcm: &[f32],
+        sample_rate: i32,
+        channels: i32,
+        output_f32: Option<&str>,
+        activate: bool,
+        policy: &ExecPolicy,
+    ) -> Result<(), Error> {
+        validate_exec_policy(policy)?;
+        let frames = validate_reference_pcm(pcm, sample_rate, channels)?;
+        let out_cstr = output_f32
+            .map(|p| {
+                if p.is_empty() {
+                    return Err(Error::InvalidInput("Output speaker path cannot be empty".into()));
+                }
+                CString::new(p).map_err(|e| Error::InvalidInput(e.to_string()))
+            })
+            .transpose()?;
+        let out_ptr = out_cstr.as_ref().map_or(ptr::null(), |s| s.as_ptr());
+        let api = cancellation::api();
+        let raw_policy = RawExecPolicy::from(policy);
+        let act = if activate { 1 } else { 0 };
+        let status = unsafe {
+            if let Some(f) = api.clone_speaker_ex {
+                f(
+                    self.raw,
+                    pcm.as_ptr(),
+                    frames,
+                    sample_rate,
+                    channels,
+                    out_ptr,
+                    act,
+                    &raw_policy,
+                )
+            } else if policy.is_default() {
+                let Some(f) = api.clone_speaker else {
+                    return Err(Error::UnsupportedAbi);
+                };
+                f(
+                    self.raw,
+                    pcm.as_ptr(),
+                    frames,
+                    sample_rate,
+                    channels,
+                    out_ptr,
+                    act,
+                )
+            } else {
+                return Err(Error::UnsupportedAbi);
+            }
+        };
+        Error::status(status)
+    }
+    /// Clone voice from a WAV file, optionally exporting `.f32` and/or activating on engine.
+    pub fn clone_speaker_wav(
+        &mut self,
+        wav_path: &str,
+        output_f32: Option<&str>,
+        activate: bool,
+    ) -> Result<(), Error> {
+        self.clone_speaker_wav_ex(wav_path, output_f32, activate, &ExecPolicy::default())
+    }
+    /// Clone voice from a WAV file with an explicit [`ExecPolicy`].
+    pub fn clone_speaker_wav_ex(
+        &mut self,
+        wav_path: &str,
+        output_f32: Option<&str>,
+        activate: bool,
+        policy: &ExecPolicy,
+    ) -> Result<(), Error> {
+        validate_exec_policy(policy)?;
+        if wav_path.is_empty() {
+            return Err(Error::InvalidInput("Reference WAV path cannot be empty".into()));
+        }
+        let wav_cstr = CString::new(wav_path).map_err(|e| Error::InvalidInput(e.to_string()))?;
+        let out_cstr = output_f32
+            .map(|p| {
+                if p.is_empty() {
+                    return Err(Error::InvalidInput("Output speaker path cannot be empty".into()));
+                }
+                CString::new(p).map_err(|e| Error::InvalidInput(e.to_string()))
+            })
+            .transpose()?;
+        let out_ptr = out_cstr.as_ref().map_or(ptr::null(), |s| s.as_ptr());
+        let api = cancellation::api();
+        let raw_policy = RawExecPolicy::from(policy);
+        let act = if activate { 1 } else { 0 };
+        let status = unsafe {
+            if let Some(f) = api.clone_speaker_wav_ex {
+                f(
+                    self.raw,
+                    wav_cstr.as_ptr(),
+                    out_ptr,
+                    act,
+                    &raw_policy,
+                )
+            } else if policy.is_default() {
+                let Some(f) = api.clone_speaker_wav else {
+                    return Err(Error::UnsupportedAbi);
+                };
+                f(self.raw, wav_cstr.as_ptr(), out_ptr, act)
             } else {
                 return Err(Error::UnsupportedAbi);
             }
@@ -751,6 +1127,50 @@ impl Engine {
             }
             None => None,
         };
+        let (reference_pcm, reference_frames, reference_sample_rate, reference_channels) =
+            match args.options.reference {
+                Some(ref_audio) => {
+                    if api.feature_version < 3 {
+                        return Err(Error::UnsupportedAbi);
+                    }
+                    if args.options.speaker.is_some() {
+                        return Err(Error::InvalidInput(
+                            "reference audio is mutually exclusive with speaker override".into(),
+                        ));
+                    }
+                    let frames = validate_reference_pcm(
+                        ref_audio.pcm,
+                        ref_audio.sample_rate,
+                        ref_audio.channels,
+                    )?;
+                    (
+                        ref_audio.pcm.as_ptr(),
+                        frames,
+                        ref_audio.sample_rate,
+                        ref_audio.channels,
+                    )
+                }
+                None => (ptr::null(), 0, 0, 0),
+            };
+        let save_speaker_cstr = match args.options.save_speaker_f32 {
+            Some(path) => {
+                if api.feature_version < 3 {
+                    return Err(Error::UnsupportedAbi);
+                }
+                if args.options.reference.is_none() {
+                    return Err(Error::InvalidInput(
+                        "save_speaker_f32 requires reference audio".into(),
+                    ));
+                }
+                if path.is_empty() {
+                    return Err(Error::InvalidInput(
+                        "save_speaker_f32 path cannot be empty".into(),
+                    ));
+                }
+                Some(CString::new(path).map_err(|e| Error::InvalidInput(e.to_string()))?)
+            }
+            None => None,
+        };
         let text = CString::new(args.text).map_err(|e| Error::InvalidInput(e.to_string()))?;
         let req_v1 = Request {
             struct_size: std::mem::size_of::<Request>() as u32,
@@ -764,6 +1184,7 @@ impl Engine {
         };
         let speaker_f32 = speaker_cpath.as_ref().map_or(ptr::null(), |s| s.as_ptr());
         let speed = args.options.speed.unwrap_or(0.0);
+        let language_ptr = language_cstr.as_ref().map_or(ptr::null(), |s| s.as_ptr());
         let req_v11 = RequestV1_1 {
             struct_size: std::mem::size_of::<RequestV1_1>() as u32,
             text: text.as_ptr(),
@@ -783,9 +1204,29 @@ impl Engine {
             speaker_vector,
             speaker_dim,
             speed,
-            language: language_cstr.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            language: language_ptr,
         };
-        let req_ptr: *const Request = if api.feature_version >= 2 {
+        let req_v13 = RequestV1_3 {
+            struct_size: std::mem::size_of::<RequestV1_3>() as u32,
+            text: text.as_ptr(),
+            seed: args.seed,
+            max_tokens: args.max_tokens,
+            speaker_f32,
+            speaker_vector,
+            speaker_dim,
+            speed,
+            language: language_ptr,
+            reference_pcm,
+            reference_frames,
+            reference_sample_rate,
+            reference_channels,
+            save_speaker_f32: save_speaker_cstr
+                .as_ref()
+                .map_or(ptr::null(), |s| s.as_ptr()),
+        };
+        let req_ptr: *const Request = if api.feature_version >= 3 {
+            (&req_v13 as *const RequestV1_3).cast()
+        } else if api.feature_version >= 2 {
             (&req_v12 as *const RequestV1_2).cast()
         } else if api.feature_version >= 1 {
             (&req_v11 as *const RequestV1_1).cast()
@@ -843,6 +1284,20 @@ fn validate_speaker_slice(vector: &[f32]) -> Result<(), Error> {
     } else {
         Ok(())
     }
+}
+fn validate_reference_pcm(pcm: &[f32], sample_rate: i32, channels: i32) -> Result<usize, Error> {
+    if !(8_000..=192_000).contains(&sample_rate) || !(1..=2).contains(&channels) {
+        return Err(Error::InvalidInput(
+            "Reference audio sample_rate must be 8000..=192000 and channels 1..=2".into(),
+        ));
+    }
+    let ch = channels as usize;
+    if pcm.is_empty() || pcm.len() % ch != 0 {
+        return Err(Error::InvalidInput(
+            "Reference PCM length must be a positive multiple of channels".into(),
+        ));
+    }
+    Ok(pcm.len() / ch)
 }
 type SynthesizeFallback =
     unsafe extern "C" fn(*mut c_void, *const Request, Callback, *mut c_void, *mut *mut c_void) -> i32;
@@ -1157,5 +1612,68 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.is_busy());
+    }
+
+    #[test]
+    fn v050_catalog_schedule_detection_and_upgrade_gate() {
+        assert_eq!(catalog::DEFAULT_MANIFEST_URL, catalog::V05_S15_MANIFEST_URL);
+        assert_eq!(
+            catalog::DEFAULT_MANIFEST_SHA256,
+            catalog::V05_S15_MANIFEST_SHA256
+        );
+        assert_eq!(catalog::normalize_p3_schedule("g4").unwrap(), "four_round");
+        assert_eq!(catalog::normalize_p3_schedule("s15").unwrap(), "serial");
+        assert!(catalog::normalize_p3_schedule("unknown").is_err());
+
+        let base = std::env::temp_dir().join(format!(
+            "ortts_rust_catalog_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("P3/predictor")).unwrap();
+        assert_eq!(
+            catalog::detect_predictor_schedule(&base, "P3").unwrap(),
+            "serial"
+        );
+
+        std::fs::write(
+            base.join("P3/predictor/config.json"),
+            r#"{"p3_schedule": "four_round"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            catalog::detect_predictor_schedule(&base, "P3").unwrap(),
+            "four_round"
+        );
+
+        std::fs::write(
+            base.join("DOWNLOAD_MANIFEST.json"),
+            r#"{"runtime":{"predictor":{"schedule":"serial"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            catalog::detect_predictor_schedule(&base, "P3").unwrap(),
+            "serial"
+        );
+
+        std::fs::write(
+            base.join("model.json"),
+            r#"{"runtime":{"predictor":{"schedule":"four_round"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            catalog::detect_predictor_schedule(&base, "P3").unwrap(),
+            "four_round"
+        );
+        assert_eq!(
+            catalog::detect_predictor_schedule(&base, "P5").unwrap(),
+            "serial"
+        );
+
+        let err = catalog::check_schedule_support("four_round", 1).unwrap_err();
+        assert!(err.to_string().contains("v0.5.0"));
+        assert!(catalog::check_schedule_support("four_round", 2).is_ok());
+        assert!(catalog::check_schedule_support("serial", 0).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -20,6 +20,12 @@ final class NativeBridge {
  static synchronized void release(){if(loaded)releaseNative();}
  static boolean supportsLiquidCodec()throws java.io.IOException{ensureLoaded();return supportsLiquidCodecNative();}
  private static native boolean supportsLiquidCodecNative();
+ static boolean supportsFourRound(){try{ensureLoaded();return supportsFourRoundNative();}catch(Throwable ignored){return false;}}
+ private static native boolean supportsFourRoundNative();
+ static void cloneSpeakerPcm(String root,float[] pcm,int rate,int channels,int threads,String outF32)throws java.io.IOException{ensureLoaded();cloneSpeakerPcmNative(root,pcm,rate,channels,threads,outF32);}
+ static void cloneSpeakerWav(String root,String wavPath,int threads,String outF32)throws java.io.IOException{ensureLoaded();cloneSpeakerWavNative(root,wavPath,threads,outF32);}
+ private static native void cloneSpeakerPcmNative(String root,float[] pcm,int rate,int channels,int threads,String outF32);
+ private static native void cloneSpeakerWavNative(String root,String wavPath,int threads,String outF32);
  static String runReference(String root,String variant,String voice,String text,int threads,long seed,boolean streaming,PcmSink sink,String out,String bridgeSha,String ref,String refText,boolean icl)throws java.io.IOException{ensureLoaded();return runNative(root,variant,voice,text,threads,seed,streaming,sink,out,bridgeSha,ref,refText,icl);}
  private static native String runNative(String root,String variant,String voice,String text,int threads,long seed,boolean streaming,PcmSink sink,String out,String bridgeSha,String ref,String refText,boolean icl);
   private static native void releaseNative();

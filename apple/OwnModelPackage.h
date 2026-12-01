@@ -5,6 +5,9 @@ typedef NS_ENUM(NSInteger, OrTTSOwnPackageKind) {
     OrTTSOwnPackageLegacy = 1,
     OrTTSOwnPackagePTQ = 2,
     OrTTSOwnPackageFourRound = 3,
+    OrTTSOwnPackageS15 = 4,
+    OrTTSOwnPackageG4 = 5,
+    OrTTSOwnPackageP5 = 6,
 };
 
 NSDictionary *OrTTSOwnPackageInfo(NSInteger kind);

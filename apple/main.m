@@ -37,6 +37,7 @@ static NSString *Synthesize(NSString *root, NSString *variant, NSString *sha, NS
 #if TARGET_OS_IOS
 #import "Demo.h"
 #import "SpeechDemo.h"
+#import "AppLang.h"
 #if ORTTS_INTERACTION_QA
 #import "WorkQueue.h"
 extern int ortts_app_concurrency_check(const char*, const char*, const char*, const char*);
@@ -54,19 +55,31 @@ extern int ortts_app_concurrency_check(const char*, const char*, const char*, co
     [[NSJSONSerialization dataWithJSONObject:r options:0 error:nil]writeToURL:[documents URLByAppendingPathComponent:@"interaction-background.json"] atomically:YES];
 }
 #endif
-- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
-    if (![scene isKindOfClass:UIWindowScene.class]) return;
-    self.window=[[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-    Demo *legacy=[Demo new];legacy.tabBarItem=[[UITabBarItem alloc]initWithTitle:@"OrTTS 合成" image:[UIImage systemImageNamed:@"waveform"] tag:0];
-    SpeechDemo *speech=[SpeechDemo new];speech.tabBarItem=[[UITabBarItem alloc]initWithTitle:@"其他语音合成" image:[UIImage systemImageNamed:@"speaker.wave.2"] tag:1];
-    UITabBarController *tabs=[UITabBarController new];SpeechDemo *asr=[SpeechDemo new];asr.initialTask=1;asr.tabBarItem=[[UITabBarItem alloc]initWithTitle:@"语音识别" image:[UIImage systemImageNamed:@"mic"] tag:2];tabs.viewControllers=@[legacy,speech,asr];
+- (void)rebuildTabsSelecting:(NSUInteger)selectedIndex {
+    Demo *legacy=[Demo new];legacy.tabBarItem=[[UITabBarItem alloc]initWithTitle:OrTTSText(@"OrTTS 合成",@"OrTTS") image:[UIImage systemImageNamed:@"waveform"] tag:0];
+    SpeechDemo *speech=[SpeechDemo new];speech.tabBarItem=[[UITabBarItem alloc]initWithTitle:OrTTSText(@"其他语音合成",@"Other TTS") image:[UIImage systemImageNamed:@"speaker.wave.2"] tag:1];
+    UITabBarController *tabs=[UITabBarController new];SpeechDemo *asr=[SpeechDemo new];asr.initialTask=1;asr.tabBarItem=[[UITabBarItem alloc]initWithTitle:OrTTSText(@"语音识别",@"ASR") image:[UIImage systemImageNamed:@"mic"] tag:2];tabs.viewControllers=@[legacy,speech,asr];
     tabs.tabBar.tintColor=UIColor.systemBlueColor;
     UITabBarAppearance *tabAppearance=[UITabBarAppearance new];[tabAppearance configureWithDefaultBackground];
     tabs.tabBar.standardAppearance=tabAppearance;
     if(@available(iOS 15.0,*))tabs.tabBar.scrollEdgeAppearance=tabAppearance;
+    tabs.selectedIndex=MIN(selectedIndex, (NSUInteger)2);
+    self.window.rootViewController=tabs;
+}
+- (void)languageChanged:(NSNotification *)note {
+    UITabBarController *current=[self.window.rootViewController isKindOfClass:UITabBarController.class]?(UITabBarController *)self.window.rootViewController:nil;
+    [self rebuildTabsSelecting:current?current.selectedIndex:0];
+}
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    if (![scene isKindOfClass:UIWindowScene.class]) return;
+    self.window=[[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     NSArray*arguments=NSProcessInfo.processInfo.arguments;NSUInteger smoke=[arguments indexOfObject:@"--speech-smoke"];NSString*mode=smoke!=NSNotFound&&smoke+1<arguments.count?arguments[smoke+1]:nil;
-    tabs.selectedIndex=mode?([@[@"asr",@"last"] containsObject:mode]?2:1):0;
-    self.window.rootViewController=tabs; [self.window makeKeyAndVisible];
+    [self rebuildTabsSelecting:mode?([@[@"asr",@"last"] containsObject:mode]?2:1):0];
+    [self.window makeKeyAndVisible];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(languageChanged:) name:OrTTSLanguageDidChangeNotification object:nil];
     NSLog(@"OrTTS scene ready");
 #if ORTTS_INTERACTION_QA
     if([arguments containsObject:@"--tts-asr-concurrency"]){

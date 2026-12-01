@@ -44,7 +44,8 @@ class DownloadTests(TestCase):
 
     def pin(self):
         self.manifest = json.dumps(self.doc).encode()
-        patcher = mock.patch.dict(PACKAGES, {"Q4": ("fixture", "test", hashlib.sha256(self.manifest).hexdigest())})
+        entry = ("fixture", "test", hashlib.sha256(self.manifest).hexdigest())
+        patcher = mock.patch.dict(PACKAGES, {"Q4": entry, "S15": entry})
         patcher.start()
         self.addCleanup(patcher.stop)
 

@@ -76,8 +76,8 @@ def main():
     dist_dir = args.dist_dir.resolve()
     library = engine_build / "install/lib/libortts.dylib"
     receipt = json.loads((engine_build / "ENGINE_BUILD_RECEIPT.json").read_text())
-    if receipt["target"] != "macos-arm64" or receipt["cpu_profile"] != "arm64-baseline" or receipt["status"] not in ("BUILT_NOT_TARGET_TESTED", "TARGET_TESTED"):
-        raise SystemExit("Build the macos-arm64 baseline runtime first")
+    if receipt["target"] != "macos-arm64" or receipt["cpu_profile"] not in ("arm64-baseline", "arm64-dotprod", "arm64-i8mm") or receipt["status"] not in ("BUILT_NOT_TARGET_TESTED", "TARGET_TESTED"):
+        raise SystemExit("Build the macos-arm64 runtime first")
     native_libraries = [library]
     if receipt.get("sherpa_asr"):
         native_libraries += [library.parent / name for name in ("libsherpa-onnx-c-api.dylib", "libonnxruntime.dylib")]
@@ -88,27 +88,32 @@ def main():
         if not path.startswith(("/usr/lib/", "/System/Library/")) and path not in allowed:
             raise SystemExit(f"Unbundled native dependency: {path}")
     license_dir, host_components = host_licenses()
+    speech_enabled = bool(receipt.get("speech", True))
     espeak = args.espeak_prefix / "lib/libespeak-ng.dylib"
     espeak_data = args.espeak_prefix / "share/espeak-ng-data"
-    if not espeak.is_file() or not espeak_data.is_dir():
+    has_espeak = espeak.is_file() and espeak_data.is_dir()
+    if speech_enabled and not has_espeak:
         raise SystemExit("Provide local eSpeak NG library/data using --espeak-prefix")
     pcaudio = args.espeak_prefix / "opt/pcaudiolib/COPYING"
-    if pcaudio.exists():
+    if has_espeak and pcaudio.exists():
         shutil.copyfile(pcaudio, license_dir / "pcaudiolib-COPYING")
     binary_args = []
-    for binary in [*native_libraries, espeak]:
+    for binary in [*native_libraries, *([espeak] if has_espeak else [])]:
         binary_args += ["--add-binary", f"{binary}:native"]
+    data_args = [
+        "--add-data", f"{ROOT / 'runtime/models'}:runtime/models",
+        "--add-data", f"{ROOT / 'assets/brand/ortts-icon.png'}:assets/brand",
+        "--add-data", f"{ROOT / 'LICENSE'}:licenses",
+        "--add-data", f"{ROOT / 'NOTICE.md'}:licenses",
+        "--add-data", f"{ROOT / 'licenses'}:licenses/components",
+        "--add-data", f"{license_dir}:licenses/desktop-host",
+    ]
+    if has_espeak:
+        data_args += ["--add-data", f"{espeak_data}:espeak-ng-data"]
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
                     "--name", "OrTTS", "--osx-bundle-identifier", "com.orient.ortts.desktop",
                     "--target-architecture", "arm64", "--icon", str(ROOT / "assets/brand/ortts.icns"),
-                    "--paths", str(ROOT), *binary_args,
-                    "--add-data", f"{ROOT / 'runtime/models'}:runtime/models",
-                    "--add-data", f"{espeak_data}:espeak-ng-data",
-                    "--add-data", f"{ROOT / 'assets/brand/ortts-icon.png'}:assets/brand",
-                    "--add-data", f"{ROOT / 'LICENSE'}:licenses",
-                    "--add-data", f"{ROOT / 'NOTICE.md'}:licenses",
-                    "--add-data", f"{ROOT / 'licenses'}:licenses/components",
-                    "--add-data", f"{license_dir}:licenses/desktop-host",
+                    "--paths", str(ROOT), *binary_args, *data_args,
                     "--distpath", str(dist_dir),
                     "--workpath", str(ROOT / "build/desktop-pyinstaller"),
                     "--specpath", str(ROOT / "local"), str(ROOT / "desktop/app.py")], check=True)
@@ -117,7 +122,7 @@ def main():
     plist_path = app / "Contents/Info.plist"
     with plist_path.open("rb") as f:
         plist = plistlib.load(f)
-    plist.update(LSMinimumSystemVersion="13.3", CFBundleShortVersionString="0.4.5", CFBundleVersion="2026112301",
+    plist.update(LSMinimumSystemVersion="13.3", CFBundleShortVersionString="0.5.0", CFBundleVersion="2026120101",
                  NSHighResolutionCapable=True)
     with plist_path.open("wb") as f:
         plistlib.dump(plist, f)

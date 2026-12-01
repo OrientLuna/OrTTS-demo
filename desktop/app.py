@@ -6,9 +6,12 @@ import json
 import os
 import queue
 import shutil
+import subprocess
 import sys
+import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+import wave
 
 # Also support PyInstaller's script entry point.
 if __package__ in (None, ""):
@@ -63,11 +66,19 @@ class App:
         self.last_error = None
         self.action = None
         self.cancelling = False
+        self.recording = False
         self.download_parent = config.get("download_parent", "")
+        self.clone_consent_skip = bool(config.get("clone_consent_skip", False))
         self.transfer = tk.StringVar(value="")
         self.model_status = tk.StringVar(value="尚未加载模型")
+        self.lang = config.get("lang", "zh") if config.get("lang") in ("zh", "en") else "zh"
+        self.lang_btn_var = tk.StringVar(value="中文" if self.lang == "en" else "EN")
+        self.four_round_supported = supports_four_round(library)
+        self.packages = available_packages(self.four_round_supported)
+        package = config.get("package", "S15")
+        package = package if isinstance(package, str) and package in self.packages else "S15"
         family = configure(root)
-        root.title("OrTTS · 本地语音")
+        root.title(self.tr("OrTTS · 本地语音", "OrTTS · Local Speech"))
         root.geometry("1000x820")
         root.minsize(900, 760)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -76,13 +87,14 @@ class App:
         if self.notebook:
             self.notebook.pack(fill="both", expand=True)
         frame = ttk.Frame(self.notebook or root, padding=24)
+        self.frame = frame
         if self.notebook:
-            self.notebook.add(frame, text="OrTTS 合成")
+            self.notebook.add(frame, text=self.tr("OrTTS 合成", "OrTTS"))
             from desktop.speech_panel import SpeechPanel
-            for task, title in (("tts", "其他语音合成"), ("asr", "语音识别")):
+            for task, title_zh, title_en in (("tts", "其他语音合成", "Other TTS"), ("asr", "语音识别", "ASR")):
                 panel = SpeechPanel(self.notebook, task, self.home, library)
                 self.speech_panels.append(panel)
-                self.notebook.add(panel, text=title)
+                self.notebook.add(panel, text=self.tr(title_zh, title_en))
             self.active_tab = str(frame)
             self.notebook.bind("<<NotebookTabChanged>>", self.change_page)
         else:
@@ -96,61 +108,80 @@ class App:
             ttk.Label(header, image=self.icon).pack(side="left", padx=(0, 14))
         heading = ttk.Frame(header)
         heading.pack(side="left")
-        ttk.Label(heading, text="OrTTS 语音合成", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(heading, text="输入文字，合成语音。", style="Muted.TLabel").pack(anchor="w", pady=(3, 0))
+        self.title_label = ttk.Label(heading, text=self.tr("OrTTS 语音合成", "OrTTS Synthesis"), style="Title.TLabel")
+        self.title_label.pack(anchor="w")
+        self.subtitle_label = ttk.Label(heading, text=self.tr("输入文字，合成语音。", "Enter text to synthesize offline."), style="Muted.TLabel")
+        self.subtitle_label.pack(anchor="w", pady=(3, 0))
+        self.lang_button = ttk.Button(header, textvariable=self.lang_btn_var, width=6, command=self.toggle_language)
+        self.lang_button.pack(side="right")
         model = ttk.Frame(frame, padding=18, style="Card.TFrame")
         model.grid(row=1, column=0, sticky="ew", pady=(0, 14))
         model.columnconfigure(1, weight=1)
-        ttk.Label(model, text="模型与音色", style="Section.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 12))
+        self.model_sec_label = ttk.Label(model, text=self.tr("模型与音色", "Model & Voice"), style="Section.TLabel")
+        self.model_sec_label.grid(row=0, column=0, sticky="w", pady=(0, 12))
         ttk.Label(model, textvariable=self.model_status, style="CardMuted.TLabel").grid(row=0, column=1, columnspan=3, sticky="e", pady=(0, 12))
-        ttk.Label(model, text="模型版本", style="Card.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 12))
-        self.packages = available_packages(supports_four_round(library))
-        package = config.get("package", "S15")
-        package = package if isinstance(package, str) and package in self.packages else "S15"
+        self.pkg_label = ttk.Label(model, text=self.tr("模型版本", "Model Tier"), style="Card.TLabel")
+        self.pkg_label.grid(row=1, column=0, sticky="w", padx=(0, 12))
         self.package = tk.StringVar(value=self.packages[package][0])
         self.package_box = ttk.Combobox(model, textvariable=self.package, values=[p[0] for p in self.packages.values()], state="readonly")
         self.package_box.grid(row=1, column=1, columnspan=3, sticky="ew")
         self.package_box.bind("<<ComboboxSelected>>", self.invalidate)
-        ttk.Label(model, text="本地目录", style="Card.TLabel").grid(row=2, column=0, sticky="w", pady=10)
+        self.dir_label = ttk.Label(model, text=self.tr("本地目录", "Local Folder"), style="Card.TLabel")
+        self.dir_label.grid(row=2, column=0, sticky="w", pady=10)
         self.directory = tk.StringVar(value=config.get("directory", ""))
         self.directory_entry = ttk.Entry(model, textvariable=self.directory, state="readonly")
         self.directory_entry.grid(row=2, column=1, sticky="ew", padx=(0, 8))
-        self.import_button = ttk.Button(model, text="导入本地模型…", command=self.choose_directory)
+        self.import_button = ttk.Button(model, text=self.tr("导入本地模型…", "Import Folder…"), command=self.choose_directory)
         self.import_button.grid(row=2, column=2, padx=(0, 8))
-        self.revalidate_button = ttk.Button(model, text="校验此目录", command=lambda: self.import_directory(self.directory.get()))
+        self.revalidate_button = ttk.Button(model, text=self.tr("校验此目录", "Verify"), command=lambda: self.import_directory(self.directory.get()))
         self.revalidate_button.grid(row=2, column=3)
-        ttk.Label(model, text="在线获取", style="Card.TLabel").grid(row=3, column=0, sticky="w")
+        self.dl_label = ttk.Label(model, text=self.tr("在线获取", "Download"), style="Card.TLabel")
+        self.dl_label.grid(row=3, column=0, sticky="w")
         downloads = ttk.Frame(model, style="CardInner.TFrame")
         downloads.grid(row=3, column=1, columnspan=3, sticky="ew")
         saved_channel = config.get("channel", "ModelScope")
         self.channel = tk.StringVar(value=saved_channel if isinstance(saved_channel, str) and saved_channel in CHANNELS else "ModelScope")
         self.channel_box = ttk.Combobox(downloads, textvariable=self.channel, values=list(CHANNELS), width=16, state="readonly")
         self.channel_box.pack(side="left", padx=(0, 8))
-        self.download_button = ttk.Button(downloads, text="下载 / 继续…", command=self.download)
+        self.download_button = ttk.Button(downloads, text=self.tr("下载 / 继续…", "Download / Resume…"), command=self.download)
         self.download_button.pack(side="left")
         options = ttk.Frame(model, style="CardInner.TFrame")
         options.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(14, 0))
-        ttk.Label(options, text="推理版本", style="Card.TLabel").pack(side="left")
+        self.variant_label = ttk.Label(options, text=self.tr("推理版本", "Variant"), style="Card.TLabel")
+        self.variant_label.pack(side="left")
         self.variant = tk.StringVar(value="P5" if package in P5_ONLY_PACKAGES else "P3")
         self.variant_box = ttk.Combobox(options, textvariable=self.variant, values=["P5"] if package in P5_ONLY_PACKAGES else ["P3"] if package in P3_ONLY_PACKAGES else ["P3", "P5"], width=7, state="readonly")
         self.variant_box.pack(side="left", padx=(8, 20))
-        ttk.Label(options, text="音色", style="Card.TLabel").pack(side="left")
+        self.voice_label = ttk.Label(options, text=self.tr("音色", "Voice"), style="Card.TLabel")
+        self.voice_label.pack(side="left")
         self.voice = tk.StringVar(value="")
         self.voice_box = ttk.Combobox(options, textvariable=self.voice, values=[], width=9, state="disabled")
         self.voice_box.pack(side="left", padx=(8, 20))
-        ttk.Label(options, text="CPU 线程", style="Card.TLabel").pack(side="left")
+        self.threads_label = ttk.Label(options, text=self.tr("CPU 线程", "CPU Threads"), style="Card.TLabel")
+        self.threads_label.pack(side="left")
         self.threads = tk.StringVar(value="4")
         self.thread_box = ttk.Combobox(options, textvariable=self.threads, values=list(map(str, range(1, 9))), width=4, state="readonly")
         self.thread_box.pack(side="left", padx=8)
-        self.release_button = ttk.Button(options, text="释放模型", command=self.release)
+        self.release_button = ttk.Button(options, text=self.tr("释放模型", "Unload Model"), command=self.release)
         self.release_button.pack(side="right")
+        clone_row = ttk.Frame(model, style="CardInner.TFrame")
+        clone_row.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        self.clone_label = ttk.Label(clone_row, text=self.tr("音色克隆", "Voice Clone"), style="Card.TLabel")
+        self.clone_label.pack(side="left", padx=(0, 10))
+        self.import_clone_button = ttk.Button(clone_row, text=self.tr("导入参考音频克隆…", "Import Audio to Clone…"), command=self.import_clone_audio)
+        self.import_clone_button.pack(side="left", padx=(0, 8))
+        self.record_clone_button = ttk.Button(clone_row, text=self.tr("录音 4 秒克隆", "Record 4s to Clone"), command=self.record_clone_audio)
+        self.record_clone_button.pack(side="left", padx=(0, 8))
+        self.export_voice_button = ttk.Button(clone_row, text=self.tr("导出音色 .f32…", "Export .f32…"), command=self.export_cloned_voice)
+        self.export_voice_button.pack(side="left")
         editor = ttk.Frame(frame, padding=18, style="Card.TFrame")
         editor.grid(row=2, column=0, sticky="nsew")
         editor.columnconfigure(0, weight=1)
         editor.rowconfigure(1, weight=1)
         title = ttk.Frame(editor, style="CardInner.TFrame")
         title.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        ttk.Label(title, text="合成文本", style="Section.TLabel").pack(side="left")
+        self.input_title_label = ttk.Label(title, text=self.tr("合成文本", "Input Text"), style="Section.TLabel")
+        self.input_title_label.pack(side="left")
         self.text_count = tk.StringVar(value="")
         ttk.Label(title, textvariable=self.text_count, style="CardMuted.TLabel").pack(side="right")
         text_frame = ttk.Frame(editor, style="CardInner.TFrame")
@@ -163,24 +194,25 @@ class App:
         scrollbar.pack(side="right", fill="y")
         self.text.configure(yscrollcommand=scrollbar.set)
         self.text.pack(fill="both", expand=True)
-        self.text.insert("1.0", "你好，欢迎使用 OrTTS 本地语音合成。")
+        self.text.insert("1.0", self.tr("你好，欢迎使用 OrTTS 本地语音合成。", "Hello, welcome to OrTTS local speech synthesis."))
         self.text.bind("<<Modified>>", self.update_text_count)
         self.update_text_count()
-        ttk.Label(editor, text="支持中文和英文", style="CardMuted.TLabel").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.editor_hint_label = ttk.Label(editor, text=self.tr("支持中文和英文", "Supports Chinese & English"), style="CardMuted.TLabel")
+        self.editor_hint_label.grid(row=2, column=0, sticky="w", pady=(8, 0))
         buttons = ttk.Frame(frame)
         buttons.grid(row=3, column=0, sticky="ew", pady=14)
-        self.synth_button = ttk.Button(buttons, text="合成语音", style="Primary.TButton", command=self.synthesize)
+        self.synth_button = ttk.Button(buttons, text=self.tr("合成语音", "Synthesize"), style="Primary.TButton", command=self.synthesize)
         self.synth_button.pack(side="left")
-        self.play_button = ttk.Button(buttons, text="重播", command=self.play)
+        self.play_button = ttk.Button(buttons, text=self.tr("重播", "Replay"), command=self.play)
         self.play_button.pack(side="left", padx=8)
-        self.save_button = ttk.Button(buttons, text="保存 WAV…", command=self.save)
+        self.save_button = ttk.Button(buttons, text=self.tr("保存 WAV…", "Save WAV…"), command=self.save)
         self.save_button.pack(side="left")
-        self.stop_button = ttk.Button(buttons, text="停止", command=self.stop)
+        self.stop_button = ttk.Button(buttons, text=self.tr("停止", "Stop"), command=self.stop)
         self.stop_button.pack(side="left", padx=8)
         self.autoplay = tk.BooleanVar(value=True)
-        self.autoplay_button = ttk.Checkbutton(buttons, text="边合成边播放" if self.streaming else "合成后自动播放", variable=self.autoplay)
+        self.autoplay_button = ttk.Checkbutton(buttons, text=self.tr("边合成边播放", "Stream playback") if self.streaming else self.tr("合成后自动播放", "Auto-play"), variable=self.autoplay)
         self.autoplay_button.pack(side="right")
-        self.status = tk.StringVar(value="导入已有模型，或选择通道下载模型，即可开始。")
+        self.status = tk.StringVar(value=self.tr("导入已有模型，或选择通道下载模型，即可开始。", "Import a local folder or download a model to start."))
         self.status_label = ttk.Label(frame, textvariable=self.status, wraplength=900)
         self.status_label.grid(row=4, column=0, sticky="w")
         self.progress = ttk.Progressbar(frame, mode="determinate", value=0, maximum=100)
@@ -190,6 +222,45 @@ class App:
         root.bind("<Configure>", lambda event: self.resize(event), add=True)
         self._buttons()
         root.after(80, self.poll)
+
+    def tr(self, zh, en):
+        return en if getattr(self, "lang", "zh") == "en" else zh
+
+    def toggle_language(self):
+        if self.busy or self.closing:
+            return
+        self.lang = "en" if self.lang == "zh" else "zh"
+        self.lang_btn_var.set("中文" if self.lang == "en" else "EN")
+        self.root.title(self.tr("OrTTS · 本地语音", "OrTTS · Local Speech"))
+        self.title_label.configure(text=self.tr("OrTTS 语音合成", "OrTTS Synthesis"))
+        self.subtitle_label.configure(text=self.tr("输入文字，合成语音。", "Enter text to synthesize offline."))
+        self.model_sec_label.configure(text=self.tr("模型与音色", "Model & Voice"))
+        self.pkg_label.configure(text=self.tr("模型版本", "Model Tier"))
+        self.dir_label.configure(text=self.tr("本地目录", "Local Folder"))
+        self.import_button.configure(text=self.tr("导入本地模型…", "Import Folder…"))
+        self.revalidate_button.configure(text=self.tr("校验此目录", "Verify"))
+        self.dl_label.configure(text=self.tr("在线获取", "Download"))
+        self.download_button.configure(text=self.tr("下载 / 继续…", "Download / Resume…"))
+        self.variant_label.configure(text=self.tr("推理版本", "Variant"))
+        self.voice_label.configure(text=self.tr("音色", "Voice"))
+        self.threads_label.configure(text=self.tr("CPU 线程", "CPU Threads"))
+        self.release_button.configure(text=self.tr("释放模型", "Unload Model"))
+        self.clone_label.configure(text=self.tr("音色克隆", "Voice Clone"))
+        self.import_clone_button.configure(text=self.tr("导入参考音频克隆…", "Import Audio to Clone…"))
+        self.record_clone_button.configure(text=self.tr("录音 4 秒克隆", "Record 4s to Clone"))
+        self.export_voice_button.configure(text=self.tr("导出音色 .f32…", "Export .f32…"))
+        self._refresh_voice_choices()
+        self.input_title_label.configure(text=self.tr("合成文本", "Input Text"))
+        self.editor_hint_label.configure(text=self.tr("支持中文和英文", "Supports Chinese & English"))
+        self.synth_button.configure(text=self.tr("合成语音", "Synthesize"))
+        self.play_button.configure(text=self.tr("重播", "Replay"))
+        self.save_button.configure(text=self.tr("保存 WAV…", "Save WAV…"))
+        self.autoplay_button.configure(text=self.tr("边合成边播放", "Stream playback") if self.streaming else self.tr("合成后自动播放", "Auto-play"))
+        if self.notebook:
+            self.notebook.tab(self.frame, text=self.tr("OrTTS 合成", "OrTTS"))
+            for panel, zh_t, en_t in zip(self.speech_panels, ("其他语音合成", "语音识别"), ("Other TTS", "ASR")):
+                self.notebook.tab(panel, text=self.tr(zh_t, en_t))
+        self.save_settings()
 
     def package_key(self):
         return next(k for k, v in self.packages.items() if v[0] == self.package.get())
@@ -221,12 +292,14 @@ class App:
         try:
             self.config_path.write_text(json.dumps({"directory": self.directory.get(), "package": self.package_key(),
                                                    "channel": self.channel.get(), "download_parent": self.download_parent,
+                                                   "lang": self.lang,
+                                                   "clone_consent_skip": self.clone_consent_skip,
                                                    "verified_directories": self.verified_directories}, ensure_ascii=False))
         except OSError:
             self.transfer.set("设置未能保存；本次操作不受影响，下次启动需重新选择目录。")
 
     def _buttons(self):
-        editable = not self.busy and not self.closing
+        editable = not self.busy and not self.closing and not self.recording
         for widget in (self.package_box, self.variant_box, self.thread_box):
             widget.configure(state="readonly" if editable else "disabled")
         self.voice_box.configure(state="readonly" if editable and self.pack else "disabled")
@@ -237,11 +310,217 @@ class App:
         self.stop_button.configure(state="normal" if not self.closing and not self.cancelling and (self.busy or self.player.process) else "disabled",
                                    text="取消下载" if self.action == "download" else "取消校验" if self.action == "import" else "停止")
         self.release_button.configure(state="normal" if editable and self.pack else "disabled")
+        self.import_clone_button.configure(state="normal" if editable and self.pack else "disabled")
+        self.record_clone_button.configure(state="normal" if editable and self.pack else "disabled")
+        self.export_voice_button.configure(state="normal" if editable and self.custom_voice_path() is not None else "disabled")
         local_only = self.package_key() in LOCAL_ONLY_PACKAGES
         self.download_button.configure(state="normal" if editable and not local_only else "disabled")
         self.channel_box.configure(state="readonly" if editable and not local_only else "disabled")
         self.revalidate_button.configure(state="normal" if editable and self.directory.get() else "disabled")
         self.autoplay_button.configure(state="normal" if editable else "disabled")
+
+    def custom_voice_path(self):
+        custom_dir = self.home / "custom_voices"
+        preferred = custom_dir / "cloned-1024.f32"
+        if preferred.is_file() and preferred.stat().st_size in (1024 * 4, 2048 * 4):
+            return preferred
+        for p in sorted(custom_dir.glob("cloned-*.f32")):
+            if p.is_file() and p.stat().st_size in (1024 * 4, 2048 * 4):
+                return p
+        return None
+
+    def _voice_label(self, key):
+        if key == "__cloned__":
+            return self.tr("克隆音色", "Cloned Voice")
+        en_map = {"female": "Female 1", "female_2": "Female 2", "male": "Male 1", "male_2": "Male 2"}
+        return en_map.get(key, key) if self.lang == "en" else VOICE_NAMES.get(key, key)
+
+    def _voice_labels(self):
+        if not self.pack:
+            return []
+        labels = [self._voice_label(v) for v in self.pack.voices]
+        if self.custom_voice_path() is not None:
+            labels.append(self._voice_label("__cloned__"))
+        return labels
+
+    def _refresh_voice_choices(self, select_cloned=False):
+        if not self.pack:
+            return
+        prev = self.voice.get()
+        was_cloned = prev in ("克隆音色", "Cloned Voice")
+        labels = self._voice_labels()
+        self.voice_box.configure(values=labels)
+        if select_cloned or (was_cloned and self.custom_voice_path() is not None):
+            self.voice.set(self._voice_label("__cloned__"))
+        elif prev in labels:
+            self.voice.set(prev)
+        elif prev in VOICE_NAMES.values():
+            rev = {v: k for k, v in VOICE_NAMES.items()}
+            self.voice.set(self._voice_label(rev[prev]))
+        elif prev in ("Female 1", "Female 2", "Male 1", "Male 2"):
+            rev = {"Female 1": "female", "Female 2": "female_2", "Male 1": "male", "Male 2": "male_2"}
+            self.voice.set(self._voice_label(rev[prev]))
+        elif labels:
+            self.voice.set(labels[0])
+
+    def _confirm_clone_consent(self):
+        if self.clone_consent_skip:
+            return True
+        accepted = {"ok": False}
+        win = tk.Toplevel(self.root)
+        win.title(self.tr("音色克隆合规与授权声明", "Voice Cloning Compliance Notice"))
+        win.transient(self.root)
+        win.resizable(False, False)
+        body = ttk.Frame(win, padding=20)
+        body.pack(fill="both", expand=True)
+        notice = self.tr(
+            "使用音色克隆功能前，请仔细阅读并遵守以下合规要求：\n\n"
+            "1. 严禁将合成声音用于电信网络诈骗、冒充他人身份、恶意欺诈、诽谤造谣、虚假信息传播或任何违法违规用途；\n"
+            "2. 仅可使用您本人声音，或在事先取得声音权利人明确合法授权的情况下克隆他人音色；\n"
+            "3. 生成与传播音频时应依法做好显著标识并承担相应法律责任。",
+            "Before using Voice Cloning, please read and agree to these requirements:\n\n"
+            "1. Do NOT use cloned voices for fraud, impersonation, misinformation, defamation, or any unlawful purpose;\n"
+            "2. Only clone your own voice or a voice for which you have obtained explicit prior consent from the speaker;\n"
+            "3. Label synthetic audio responsibly in accordance with applicable laws and regulations."
+        )
+        ttk.Label(body, text=notice, wraplength=440, justify="left").pack(anchor="w")
+        skip_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            body,
+            text=self.tr("我承诺合法合规使用并已获授权，下次不再提醒", "I promise lawful & authorized use; don't show again"),
+            variable=skip_var,
+        ).pack(anchor="w", pady=(14, 12))
+        btn_row = ttk.Frame(body)
+        btn_row.pack(fill="x")
+        def on_agree():
+            accepted["ok"] = True
+            if skip_var.get():
+                self.clone_consent_skip = True
+                self.save_settings()
+            win.destroy()
+        ttk.Button(btn_row, text=self.tr("取消", "Cancel"), command=win.destroy).pack(side="right", padx=(8, 0))
+        ttk.Button(btn_row, text=self.tr("我承诺并继续", "Agree & Continue"), style="Primary.TButton", command=on_agree).pack(side="right")
+        win.grab_set()
+        self.root.wait_window(win)
+        return accepted["ok"]
+
+    def _prepare_clone_wav(self, src_path):
+        src = Path(src_path)
+        if src.suffix.lower() == ".wav":
+            try:
+                with wave.open(str(src), "rb") as wf:
+                    if wf.getnchannels() in (1, 2) and wf.getsampwidth() in (2, 4) and 8000 <= wf.getframerate() <= 192000:
+                        return str(src), None
+            except wave.Error:
+                pass
+        custom_dir = self.home / "custom_voices"
+        custom_dir.mkdir(parents=True, exist_ok=True)
+        tmp_wav = custom_dir / "_ref_tmp.wav"
+        tmp_wav.unlink(missing_ok=True)
+        converters = []
+        if shutil.which("/usr/bin/afconvert"):
+            converters.append(["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@24000", "-c", "1", str(src), str(tmp_wav)])
+        if shutil.which("ffmpeg"):
+            converters.append(["ffmpeg", "-y", "-i", str(src), "-ac", "1", "-ar", "24000", "-sample_fmt", "s16", str(tmp_wav)])
+        for cmd in converters:
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if proc.returncode == 0 and tmp_wav.is_file() and tmp_wav.stat().st_size > 44:
+                return str(tmp_wav), tmp_wav
+        raise RuntimeError(self.tr("无法解码参考音频，请提供标准 WAV（或安装 ffmpeg）。", "Cannot decode reference audio; please use standard WAV or install ffmpeg."))
+
+    def import_clone_audio(self):
+        if self.busy or self.closing or self.recording or not self.pack:
+            return
+        if not self._confirm_clone_consent():
+            return
+        path = filedialog.askopenfilename(
+            title=self.tr("选择参考音频（建议 3~10 秒清晰人声）", "Select Reference Audio (3-10s clear speech recommended)"),
+            filetypes=[(self.tr("音频文件", "Audio Files"), "*.wav *.mp3 *.m4a *.flac *.aac *.caf *.aiff"), (self.tr("所有文件", "All Files"), "*")],
+        )
+        if not path:
+            return
+        try:
+            wav_path, cleanup = self._prepare_clone_wav(path)
+        except Exception as exc:
+            messagebox.showerror(self.tr("音色克隆", "Voice Clone"), str(exc))
+            return
+        self.player.stop()
+        self.status.set(self.tr("正在提取参考音色特征…", "Extracting speaker embedding from reference audio…"))
+        self._submit("clone_wav", wav_path=wav_path, cleanup_wav=cleanup, variant=self.variant.get(), threads=int(self.threads.get()), base_voice=self.pack.voices[0])
+
+    def record_clone_audio(self):
+        if self.busy or self.closing or self.recording or not self.pack:
+            return
+        if not self._confirm_clone_consent():
+            return
+        custom_dir = self.home / "custom_voices"
+        custom_dir.mkdir(parents=True, exist_ok=True)
+        tmp_wav = custom_dir / "_rec_tmp.wav"
+        tmp_wav.unlink(missing_ok=True)
+        self.player.stop()
+        self.recording = True
+        self._buttons()
+        self.status.set(self.tr("正在录音 4 秒，请用自然语速朗读…", "Recording 4 seconds, speak naturally…"))
+        variant, threads, base_voice = self.variant.get(), int(self.threads.get()), self.pack.voices[0]
+
+        def capture():
+            err = None
+            try:
+                try:
+                    import sounddevice as sd
+                    frames = int(24000 * 4.0)
+                    buf = sd.rec(frames, samplerate=24000, channels=1, dtype="int16")
+                    sd.wait()
+                    with wave.open(str(tmp_wav), "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(24000)
+                        wf.writeframes(buf.tobytes())
+                except Exception as sd_exc:
+                    if shutil.which("ffmpeg"):
+                        cmd = ["ffmpeg", "-y", "-f", "avfoundation" if sys.platform == "darwin" else "alsa", "-i", ":0" if sys.platform == "darwin" else "default", "-t", "4", "-ac", "1", "-ar", "24000", str(tmp_wav)]
+                        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        if proc.returncode != 0 or not tmp_wav.is_file():
+                            raise RuntimeError(self.tr("麦克风录音失败，请检查系统麦克风权限。", "Microphone recording failed; check OS permissions.")) from sd_exc
+                    else:
+                        raise RuntimeError(self.tr(f"录音失败：{sd_exc}", f"Recording failed: {sd_exc}")) from sd_exc
+            except Exception as exc:
+                tmp_wav.unlink(missing_ok=True)
+                err = str(exc)
+
+            def finish_capture():
+                self.recording = False
+                if self.closing:
+                    tmp_wav.unlink(missing_ok=True)
+                    return
+                if err:
+                    self._buttons()
+                    self.status.set(err)
+                    messagebox.showerror(self.tr("录音克隆", "Record Clone"), err)
+                    return
+                self.status.set(self.tr("录音完成，正在提取克隆音色…", "Recording finished, cloning voice…"))
+                self._submit("clone_wav", wav_path=str(tmp_wav), cleanup_wav=tmp_wav, variant=variant, threads=threads, base_voice=base_voice)
+
+            self.root.after(0, finish_capture)
+
+        threading.Thread(target=capture, name="ortts-record-clone", daemon=True).start()
+
+    def export_cloned_voice(self):
+        src = self.custom_voice_path()
+        if self.busy or not src:
+            return
+        destination = filedialog.asksaveasfilename(
+            title=self.tr("导出自定义音色 (.f32)", "Export Custom Voice (.f32)"),
+            defaultextension=".f32",
+            initialfile="custom_voice.f32",
+            filetypes=[("OrTTS Speaker Embedding (*.f32)", "*.f32")],
+        )
+        if destination:
+            try:
+                shutil.copyfile(src, destination)
+                self.status.set(self.tr(f"已导出自定义音色：{destination}", f"Exported custom voice: {destination}"))
+            except OSError as exc:
+                self.status.set(self.tr(f"导出失败：{exc}", f"Export failed: {exc}"))
 
     def download(self):
         if self.busy or self.closing:
@@ -306,6 +585,8 @@ class App:
         self._submit("release")
         if package in LOCAL_ONLY_PACKAGES:
             self.status.set("已选择冻结四轮 P3 包，请通过「导入本地模型…」选择 repack.py 生成的目录。")
+        elif package == "G4" and not self.four_round_supported:
+            self.status.set("提示：极速版 v0.5-g4（schedule=four_round）需要 ortts-engine >= v0.5.0，当前引擎不支持，请升级引擎后再合成。")
         else:
             self.status.set("版本已切换，请重新选择并校验模型目录。")
 
@@ -330,13 +611,21 @@ class App:
             return
         text = self.text.get("1.0", "end").strip()
         if not text or len(text) > 2000:
-            messagebox.showwarning("文本长度", "请输入 1～2000 字，建议先测试短句。")
+            messagebox.showwarning(self.tr("文本长度", "Text Length"), self.tr("请输入 1～2000 字，建议先测试短句。", "Please enter 1-2000 characters."))
             return
         self.player.stop()
-        voice = next(v for v in self.pack.voices if VOICE_NAMES[v] == self.voice.get())
+        selected_label = self.voice.get()
+        if selected_label in ("克隆音色", "Cloned Voice"):
+            custom = self.custom_voice_path()
+            if custom is None:
+                messagebox.showwarning(self.tr("音色不可用", "Voice Unavailable"), self.tr("尚未创建自定义克隆音色。", "No cloned voice found yet."))
+                return
+            voice = str(custom)
+        else:
+            voice = next(v for v in self.pack.voices if self._voice_label(v) == selected_label)
         if self.streaming and self.autoplay.get():
             self.player.start_stream()
-        self.status.set("正在加载 / 合成…")
+        self.status.set(self.tr("正在加载 / 合成…", "Loading / Synthesizing…"))
         self._submit("synthesize", text=text, variant=self.variant.get(), voice=voice, threads=int(self.threads.get()))
 
     def play(self):
@@ -410,15 +699,23 @@ class App:
                     self.model_status.set("模型已释放 · 下次合成自动加载")
                 elif event == "imported":
                     self.pack = value
-                    self.voice_box.configure(values=[VOICE_NAMES[v] for v in value.voices])
-                    self.voice.set(VOICE_NAMES[value.voices[0]])
+                    self._refresh_voice_choices(select_cloned=False)
                     self.variant_box.configure(values=value.variants)
                     self.variant.set(value.variants[0] if value.variants else "P3")
                     self.verified_directories = [str(value.root)] + [p for p in self.verified_directories if p != str(value.root)][:7]
                     self.save_settings()
                     self.model_status.set(f"已校验 · {len(value.voices)} 个音色")
-                    self.status.set(f"模型校验通过 · {PACKAGES[value.package][0]} · {len(value.voices)} 个音色")
+                    schedule = getattr(value, "predictor_schedule", "serial")
+                    if schedule == "four_round" and not self.four_round_supported:
+                        self.status.set("提示：该模型为极速版 four_round 调度，需要 ortts-engine >= v0.5.0，请升级引擎后再合成。")
+                    else:
+                        self.status.set(f"模型校验通过 · {PACKAGES[value.package][0]} · {len(value.voices)} 个音色 · schedule={schedule}")
                     self.transfer.set("可开始合成。P3 为轻量版本；P5 仅在模型包支持时开放。")
+                elif event == "cloned":
+                    self._refresh_voice_choices(select_cloned=True)
+                    self.model_status.set(self.tr(f"已加载 · {self.variant.get()} · 克隆音色", f"Loaded · {self.variant.get()} · Cloned Voice"))
+                    self.status.set(self.tr(f"音色克隆完成（{value['dim']} 维），已切换并保存为 .f32，可直接合成或导出。",
+                                            f"Voice cloned ({value['dim']}-dim) & saved as .f32; ready to synthesize or export."))
                 elif event == "audio":
                     self.wav = value["path"]
                     self.last_audio = value

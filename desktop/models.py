@@ -24,7 +24,61 @@ VOICE_NAMES = {"female": "女声1", "female_2": "女声2", "male": "男声1", "m
 
 
 def available_packages(four_round_enabled=False):
-    return {k: v for k, v in PACKAGES.items() if four_round_enabled or k not in ("G4", "FourRound")}
+    return {k: v for k, v in PACKAGES.items() if four_round_enabled or k != "FourRound"}
+
+
+def normalize_p3_schedule(raw):
+    if not isinstance(raw, str):
+        raise ValueError(f"无效的 predictor.schedule: {raw!r}")
+    key = raw.strip().lower().replace("_", "-")
+    if key in ("", "auto", "serial", "15round", "15"):
+        return "serial"
+    if key in ("four-round", "4round", "grouped4", "p3-four-round"):
+        return "four_round"
+    raise ValueError(f"不支持的 P3 predictor.schedule: {raw}")
+
+
+def _manifest_schedule(doc):
+    runtime = doc.get("runtime")
+    if not isinstance(runtime, dict):
+        return None
+    pred = runtime.get("predictor")
+    if isinstance(pred, dict) and isinstance(pred.get("schedule"), str) and pred["schedule"].strip():
+        return normalize_p3_schedule(pred["schedule"])
+    for key in ("p3_schedule", "predictor_schedule"):
+        if isinstance(runtime.get(key), str) and runtime[key].strip():
+            return normalize_p3_schedule(runtime[key])
+    return None
+
+
+def extract_predictor_schedule(root, doc):
+    schedule = _manifest_schedule(doc)
+    model_json = root / "model.json"
+    if model_json.is_file() and model_json.stat().st_size <= 2 * 1024 * 1024:
+        try:
+            model_doc = json.loads(model_json.read_bytes())
+        except ValueError as exc:
+            raise ValueError("model.json 解析失败") from exc
+        if isinstance(model_doc, dict):
+            file_schedule = _manifest_schedule(model_doc)
+            if file_schedule is not None:
+                if schedule is not None and file_schedule != schedule:
+                    raise ValueError(f"模型清单与 model.json 的 predictor.schedule 不一致：{schedule} vs {file_schedule}")
+                schedule = file_schedule
+    if schedule is not None:
+        return schedule
+    p3_cfg = root / "P3/predictor/config.json"
+    if p3_cfg.is_file():
+        try:
+            cfg = json.loads(p3_cfg.read_bytes())
+        except ValueError:
+            cfg = None
+        if isinstance(cfg, dict):
+            if isinstance(cfg.get("predictor_schedule"), str) and cfg["predictor_schedule"].strip():
+                return normalize_p3_schedule(cfg["predictor_schedule"])
+            if isinstance(cfg.get("p3_four_round"), bool):
+                return "four_round" if cfg["p3_four_round"] else "serial"
+    return "serial"
 
 
 class Cancelled(Exception):
@@ -63,6 +117,7 @@ class ModelPack:
     variants: tuple
     # Detect changes before reusing a verified directory/loaded engine.
     signatures: tuple
+    predictor_schedule: str = "serial"
 
     def unchanged(self):
         try:
@@ -122,6 +177,10 @@ def verify_pack(directory, package, progress=lambda text: None, cancel=None):
     voices = tuple(v for v in VOICE_NAMES if f"voices/{v}.f32" in entries)
     if not voices:
         raise ValueError("模型包没有可用音色")
+    model_json = root / "model.json"
+    if model_json.is_file() and manifest.name != "model.json" and model_json.resolve().is_relative_to(root):
+        signatures.append((model_json, signature(model_json)))
+    predictor_schedule = extract_predictor_schedule(root, doc)
     variants = ("P5",) if package in P5_ONLY_PACKAGES else ("P3",) if package in P3_ONLY_PACKAGES else ("P3", "P5")
     return ModelPack(root, package, digest, entries[bridge]["sha256"], voices,
-                     variants, tuple(signatures))
+                     variants, tuple(signatures), predictor_schedule)

@@ -4,7 +4,7 @@ import argparse,json,plistlib,subprocess
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 def main():
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('--out',type=Path,required=True);p.add_argument('--engine-install',type=Path,required=True);p.add_argument('--g2p-install',type=Path,required=True);p.add_argument('--team',required=True);p.add_argument('--build',type=int,required=True);p.add_argument('--version',default='0.4.0');p.add_argument('--bundle-id',default='com.orient.ortts.prototype');a=p.parse_args()
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--out',type=Path,required=True);p.add_argument('--engine-install',type=Path,required=True);p.add_argument('--g2p-install',type=Path,required=True);p.add_argument('--team',required=True);p.add_argument('--build',type=int,required=True);p.add_argument('--version',default='0.5.0');p.add_argument('--bundle-id',default='com.orient.ortts.prototype');a=p.parse_args()
  if a.build<1:p.error('build must be positive')
  engine=a.engine_install.resolve();g2p=a.g2p_install.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
  for f in [engine/'OrTTS.framework/OrTTS',g2p/'espeak-ng.framework/espeak-ng',g2p/'espeak-ng-data/phontab']:

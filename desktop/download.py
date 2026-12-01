@@ -16,8 +16,20 @@ from desktop.models import Cancelled, PACKAGES, safe_path, sha256_file, verify_p
 
 
 CHANNELS = {"ModelScope": "https://modelscope.cn/models/", "Hugging Face": "https://huggingface.co/"}
+REPO_MANIFEST_URL = "https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/v0.5.0/MANIFEST.json"
 MAX_MANIFEST = 2 * 1024 * 1024
 MAX_PACKAGE = 16 * 1024**3
+
+
+def parse_repo_manifest(data):
+    if len(data) > MAX_MANIFEST:
+        raise ValueError("仓库总清单过大")
+    doc = json.loads(data)
+    if (doc.get("schema") != "ortts-repo-manifest-v2" or
+            doc.get("model_id") != "OrientLuna/OrTTS-Qwen3-LFM-0.6B" or
+            not isinstance(doc.get("variants"), dict) or not doc["variants"]):
+        raise ValueError("仓库总清单格式或身份无效")
+    return doc
 
 
 def base_url(package, channel):
@@ -241,6 +253,13 @@ def _download_pack(root, package, channel, progress, cancel, reuse_roots, transf
         with os.fdopen(fd, "wb") as output:
             output.write(data)
         publish(temp, manifest)
+    model_json = guarded_target(root, "model.json")
+    if not model_json.exists():
+        fd, name = tempfile.mkstemp(prefix=".modeljson-", suffix=".part", dir=root)
+        temp = Path(name)
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+        publish(temp, model_json)
     total = sum(entry["bytes"] for entry in doc["files"])
     complete = 0
     network_bytes, started = 0, time.monotonic()
