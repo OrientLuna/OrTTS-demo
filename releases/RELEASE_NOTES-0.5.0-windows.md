@@ -51,7 +51,7 @@ cf916fd659602e26b7b68e70c1c64d3734ff6aab51d81812e11025c2b61672c1  OrTTS-0.5.0-wi
 
 ## 来源
 
-- OrTTS-demo HEAD：`9743f4f502d40831bad675315b370150dcbfeb29`（含未提交 Windows 改动）
-- ortts-engine HEAD：`39b30585b3e30c6050bde8592b8c6966fd520814`（含未提交 Windows 可移植性改动）
+- OrTTS-demo：`feature/windows-desktop` @ `c4af603`（Windows demo、构建脚本与文档）
+- ortts-engine：`feature/windows-x64` @ `95b0062`（Windows 可移植性与静态链接改动）
 - 构建：Windows 11 x64，MSYS2 MinGW64 GCC 16.2.0，CMake 4.5.1，Ninja 1.13.2，
   PyInstaller 6.22.3（Python 3.13.13），CPU 档位 `x86_64-avx2`。
