@@ -6,30 +6,32 @@
 
 **On-device speech synthesis and recognition demo with an embeddable runtime for OrTTS — all models run completely offline on-device.**
 
-In addition to the first-party **OrTTS** speech synthesis models, the project integrates open-source TTS / ASR models including Kokoro, PocketTTS, Piper, Kitten, SenseVoice, Moonshine, and Paraformer (experimental), supporting switching inside the same app, concurrent multi-task/multi-handle inference, and task-level cancellation.
+`v0.5.0` runs on the lightweight standalone **`ortts-engine`**, focusing on first-party **OrTTS** speech synthesis (`0.6B S15 / G4 / P5` tiers plus `1.7B` compatibility), zero-shot voice cloning with `.f32` export, bilingual CN/EN UI, concurrent multi-handle inference, and task-level cooperative cancellation.  
+Open-source third-party TTS / ASR models (Kokoro, PocketTTS, Piper, Kitten, SenseVoice, Moonshine, and Paraformer) were integrated and available in [v0.4.4-fix.1](https://github.com/OrientLuna/OrTTS-demo/releases/tag/v0.4.4-fix.1); they are temporarily disabled in `v0.5.0` (`ORTTS_WITH_SPEECH=0`) during the `ortts-engine` migration and will be restored incrementally as modular plugins (see [Supported Models & Backends](#supported-models--backends)).
 
 ## Downloads & Quick Start
 
 **[Download Latest Release](https://github.com/OrientLuna/OrTTS-demo/releases/latest)** · [All Releases & Previews](https://github.com/OrientLuna/OrTTS-demo/releases)
 
-| Platform | Current Support | Guide |
+| Platform | Current `v0.5.0` Support & Release Assets | Guide |
 |---|---|---|
-| Android ARM64 | 3-tab APK (OrTTS / Other TTS / ASR), model download & ZIP import, zero-shot voice cloning & `.f32` export, streaming playback, bilingual CN/EN UI | [Android Quick Start](#android-quick-start) |
-| iOS ARM64 | UIKit 3-tab Demo (streaming playback, voice cloning via audio import or recording + `.f32` export, ASR recording & file transcription, model download & folder import, bilingual CN/EN UI); self-build & signing required | [iOS Guide](apple/README.md) |
-| macOS Apple Silicon | 3-tab desktop GUI (unified iOS-style theme), voice cloning & `.f32` export, bilingual CN/EN UI, resumable downloads & `.app` / DMG packaging | [Desktop Guide](desktop/README.md) |
-| Linux | 3-tab desktop GUI (shared theme with macOS), ALSA streaming playback, folder bundle build | [Linux Desktop](linux/README.md) |
-| Windows x64 | 3-tab desktop GUI (shared macOS/Linux theme), WinMM stream playback, folder bundle | [Windows desktop](windows/README_EN.md) |
+| Android ARM64 | First-party OrTTS streaming synthesis (`S15 / G4 / P5`), zero-shot voice cloning (audio import or 4s recording + `.f32` export), model download & ZIP import, bilingual CN/EN UI; ships `OrTTS-android-arm64.apk` | [Android Quick Start](#android-quick-start) |
+| iOS ARM64 | Swift / UIKit Demo (OrTTS streaming playback, voice cloning via import/recording + `.f32` export, model download & folder import, bilingual CN/EN UI); build & sign with `ortts-engine-v0.5.0-ios-xcframework` | [iOS Guide](apple/README.md) |
+| macOS Apple Silicon | Desktop GUI (unified iOS-style theme), voice cloning & `.f32` export, resumable downloads, live RTF display, bilingual CN/EN UI; ships signed & notarized `OrTTS-macos-arm64.dmg` | [Desktop Guide](desktop/README.md) |
+| Linux x86_64 | Desktop GUI (shared macOS theme), ALSA streaming playback, voice cloning & `.f32` export, live RTF display, bilingual CN/EN UI; ships `OrTTS-linux-x86_64.tar.gz` | [Linux Desktop](linux/README.md) |
+| Windows x64 | Standalone one-file GUI (PyInstaller), portable bundle & offline CLI (`ortts-tts.exe` + self-contained `ortts.dll`), WinMM streaming playback, ggml threadpool acceleration & voice cloning; ships `.exe` / `-portable.zip` / `-CLI.zip` | [Windows Desktop](windows/README_EN.md) |
 
 ### Android Quick Start
 
-1. Download and install the APK from [Latest Release](https://github.com/OrientLuna/OrTTS-demo/releases/latest).
+1. Download and install `OrTTS-android-arm64.apk` from [Latest Release](https://github.com/OrientLuna/OrTTS-demo/releases/latest).
 2. Choose a model inside the app and obtain weights via online download or local folder / ZIP import.
-3. Enter text or import/record reference audio to synthesize or transcribe offline (first-party OrTTS models support streaming playback, voice cloning to `.f32`, and instant stop).
+3. Enter text to synthesize with streaming playback and instant stop; with `v0.5.0` weights, you can also import reference audio or record 4s to clone a voice to `.f32` (for third-party TTS / ASR models, use [v0.4.4-fix.1](https://github.com/OrientLuna/OrTTS-demo/releases/tag/v0.4.4-fix.1)).
 
-### macOS / Linux Quick Start
+### macOS / Linux / Windows Quick Start
 
-- **macOS**: Download the signed and notarized DMG from [Latest Release](https://github.com/OrientLuna/OrTTS-demo/releases/latest) and drag it to Applications (or build `OrTTS.app` locally). The app uses a 3-tab layout (**OrTTS / Other TTS / ASR**) with **0.6B S15 / G4 / P5**, resumable downloads, local folder import, and zero-shot voice cloning.
-- **Linux**: Assemble the bundle per the [Linux Desktop Guide](linux/README.md) and launch `./ortts` or `python3 -m linux.app` with ALSA streaming playback.
+- **macOS**: Download the signed and Apple-notarized `OrTTS-macos-arm64.dmg` from [Latest Release](https://github.com/OrientLuna/OrTTS-demo/releases/latest) and drag `OrTTS.app` to Applications (or build locally). Recommended default is **0.6B · Balanced S15** (`S15 / G4 / P5`), with resumable downloads, local folder import, zero-shot voice cloning, live RTF display, and CN/EN toggle.
+- **Linux**: Download `OrTTS-linux-x86_64.tar.gz` from [Latest Release](https://github.com/OrientLuna/OrTTS-demo/releases/latest) and run `./ortts` (or build per the [Linux Desktop Guide](linux/README.md) and run `python3 -m linux.app`) with ALSA streaming playback.
+- **Windows x64**: Download `OrTTS-windows-x64.exe` (standalone GUI), `OrTTS-windows-x64-portable.zip`, or `OrTTS-windows-x64-CLI.zip` from [Latest Release](https://github.com/OrientLuna/OrTTS-demo/releases/latest); requires an AVX2 CPU, uses WinMM streaming playback and ggml persistent threadpool (see [Windows Desktop Guide](windows/README_EN.md)).
 
 ## Supported Models & Backends
 
@@ -45,13 +47,13 @@ In addition to the first-party **OrTTS** speech synthesis models, the project in
 
 Preset voices (`Female 1` / `Female 2` / `Male 1` / `Male 2`) ship inside each model pack, and `v0.5.0` packs also include speaker encoder weights for zero-shot voice cloning (`speaker_encoder` x-vector extraction to custom `.f32` speaker files). Model weights and technical reports: [0.6B (`v0.5.0`)](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B) · [1.7B](https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-1.7B). See [Model Assets](docs/MODEL_ASSETS.md) and [Own Model Catalog](docs/OWN_MODEL_CATALOG.md) for preparation details.
 
-> **Open-Source Build Note (Prebuilt Engine Policy)**: The underlying `ortts-engine` source is currently kept private. When building the desktop CLI, Android APK, iOS App, or Rust SDK from public source, download the matching prebuilt engine package from [GitHub Releases](https://github.com/OrientLuna/OrTTS-demo/releases) and link via `-DORTTS_ENGINE_PREFIX=<engine-dir>` (`build.py --engine-dir` / `build_android.py --engine-dir` / Rust `ORTTS_LIB_DIR` & `ORTTS_FRAMEWORK_DIR`).
+> **Open-Source Build Note (Prebuilt Engine Policy)**: The underlying `ortts-engine` source is currently kept private. When building the desktop CLI, Android APK, iOS App, or Rust SDK from public source on macOS / Android / iOS / Linux, download the matching `ortts-engine-v0.5.0-*.tar.gz` package from [GitHub Releases](https://github.com/OrientLuna/OrTTS-demo/releases) and link via `-DORTTS_ENGINE_PREFIX=<engine-dir>` (`build.py --engine-dir` / `build_android.py --engine-dir` / Rust `ORTTS_LIB_DIR` & `ORTTS_FRAMEWORK_DIR`). **A standalone `ortts-engine` CMake SDK package is not yet published for Windows x64**; Windows currently ships runtime `ortts.dll` and `ortts-tts.exe` inside `OrTTS-windows-x64-CLI.zip`.
 
-### Other TTS / ASR Backends
+### Other TTS / ASR Backends (Available in `v0.4.4-fix.1`, Disabled in `v0.5.0`)
 
 > **Architecture Transition Note (`v0.5.0` & Planned Restoration)**: All third-party TTS and ASR backends listed below were integrated and available in **`v0.4.4-fix.1` and earlier releases** (built on the legacy monolithic `audio.cpp` + `sherpa-onnx` runtime). Starting in **`v0.5.0`**, the core runtime migrated to the standalone lightweight **`ortts-engine`** (`ORTTS_WITH_SPEECH=0` by default to focus on first-party OrTTS synthesis & voice cloning while removing heavy `audio.cpp` / `sentencepiece` dependencies). As a result, the "Other TTS / ASR" tabs are temporarily disabled in `v0.5.0` release builds and will be restored incrementally as modular plugins on top of the new engine. If you need those third-party backends immediately, use [v0.4.4-fix.1 Release](https://github.com/OrientLuna/OrTTS-demo/releases/tag/v0.4.4-fix.1).
 
-| Task | Backends | Platforms |
+| Task | Backends | Platforms (`v0.4.4-fix.1`) |
 |---|---|---|
 | TTS | Kokoro, PocketTTS, Piper, Kitten | Android / iOS / Desktop (macOS, Linux) |
 | TTS | MOSS-TTS-Nano | Android |
@@ -62,14 +64,15 @@ Preset voices (`Female 1` / `Female 2` / `Male 1` / `Male 2`) ship inside each m
 
 ## Roadmap
 
-- [x] Android / iOS local speech demo, model download & import, multi-model TTS / ASR integration.
-- [x] Shared macOS / Linux 3-tab desktop UI (iOS-aligned theme), resumable downloads, and local model asset reuse.
+- [x] Android / iOS local speech demo, model download & import, multi-model TTS / ASR integration (`v0.4.x`).
+- [x] `v0.5.0` cross-platform zero-shot voice cloning & `.f32` export, `S15 / G4 / P5` model tiers, bilingual CN/EN UI, and live desktop RTF readout.
+- [x] Shared macOS / Linux / Windows desktop UI (iOS-aligned theme), resumable downloads, and local model asset reuse.
 - [x] Task-level cooperative cancellation and concurrent inference across `ggml` / Sherpa runtimes.
 - [x] Incremental SDK runtime capabilities: hot speaker switching (file path / in-memory vector), request-level `speed`, structured capability discovery & `runtime.json` contract, SenseVoice segmented streaming, `ORTTS_EMBED_DEV_RPATH=1`, and high-level voice cloning + `.f32` export APIs.
-- [x] macOS Developer ID signed & notarized DMG release.
+- [x] macOS `Developer ID` signed, notarized, and stapled DMG release.
+- [x] Windows x64 native runtime (self-contained `ortts.dll`), ggml threadpool optimization, offline CLI (`ortts-tts.exe`), standalone PyInstaller GUI (`OrTTS-windows-x64.exe`), and portable bundle.
 - [ ] Incrementally restore third-party TTS (Kokoro / PocketTTS / Piper / Kitten / MOSS-TTS-Nano / ZipVoice) and multi-model ASR (SenseVoice / Moonshine / Paraformer) as modular plugins on the standalone `ortts-engine`.
-- [x] Windows x64 native runtime (`ortts.dll`), CLI (`ortts-tts.exe`) and desktop folder bundle (shared UI, WinMM stream playback).
-- [ ] Windows standalone GUI executable / installer (PyInstaller / MSI) and ARM64 builds.
+- [ ] Windows Authenticode signing, MSI installer, standalone Windows `ortts-engine` CMake SDK package, and Windows ARM64 builds.
 - [ ] Universal Linux distribution packages (AppImage / `.deb`).
 - [ ] Apple Core ML / Metal, Qualcomm QNN hardware acceleration roadmap.
 
@@ -83,5 +86,5 @@ Preset voices (`Female 1` / `Female 2` / `Male 1` / `Male 2`) ship inside each m
 
 ## Acknowledgements & License
 
-Extended demos bundle eSpeak NG G2P; see [NOTICE.md](NOTICE.md) and [Mobile G2P & Distribution](docs/MOBILE_G2P.md) for component attributions and licenses.
-The runtime is built upon [audio.cpp](https://github.com/0xShug0/audio.cpp), [ggml](https://github.com/ggml-org/ggml), and [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), with gratitude to Qwen3-TTS, Liquid AI, speech.cpp, Vocos, and the wider open-source community.
+Extended demos (`v0.4.x` / third-party speech builds) bundle eSpeak NG G2P; see [NOTICE.md](NOTICE.md) and [Mobile G2P & Distribution](docs/MOBILE_G2P.md) for component attributions and licenses.
+`v0.5.0` core inference runs on standalone `ortts-engine` and [ggml](https://github.com/ggml-org/ggml), while third-party speech backends and legacy unified builds are based on [audio.cpp](https://github.com/0xShug0/audio.cpp) and [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), with gratitude to Qwen3-TTS, Liquid AI, speech.cpp, Vocos, and the wider open-source community.
