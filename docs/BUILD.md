@@ -37,6 +37,28 @@ python3 -m linux.app --library build/linux-engine/install/lib/libortts.so
 python3 -m linux.build --library build/linux-engine/install/lib/libortts.so --output /path/to/OrTTS-Linux
 ```
 
+## Windows
+
+Windows 10 / 11 x64 使用 MSYS2 **MinGW64** 工具链构建，不需要 Visual Studio 或管理员权限：
+
+```sh
+pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja mingw-w64-x86_64-gcc-libs
+```
+
+在 MSYS2 MinGW64 终端中，于仓库根目录执行：
+
+```sh
+# 构建独立共享库插件（ortts.dll）
+python tools/build_engine.py --target windows-x86_64 --profile x86_64-avx2   --engine-source /d/path/to/OrTTS-engine --out build/pc-engine-windows --jobs 8
+
+# 构建桌面 CLI（ortts-tts.exe）
+python tools/build.py --platform windows-x86_64 --profile x86_64-avx2 --out build/windows-cli --jobs 8
+```
+
+产物为 `build/pc-engine-windows/install/lib/ortts.dll`。`x86_64-baseline` 兼容不支持 AVX2 的 CPU；
+MinGW 运行时（libgcc / libstdc++ / libgomp）静态链接进 DLL，随包无需额外 DLL。
+启动与文件夹包的组装见 [Windows 桌面版](../windows/README.md)。
+
 ## Android APK
 
 ```bash

@@ -32,11 +32,20 @@ Callback = C.CFUNCTYPE(C.c_int, C.c_void_p, C.POINTER(C.c_float), C.c_size_t, C.
 
 
 def default_library():
-    name = "libortts.dylib" if sys.platform == "darwin" else "libortts.so"
+    if sys.platform == "win32":
+        name = "ortts.dll"
+    elif sys.platform == "darwin":
+        name = "libortts.dylib"
+    else:
+        name = "libortts.so"
     if getattr(sys, "frozen", False):
         return Path(sys._MEIPASS) / "native" / name
-    platform = "macos" if sys.platform == "darwin" else "linux"
-    return Path(__file__).resolve().parents[1] / f"build/pc-engine-{platform}/install/lib" / name
+    root = Path(__file__).resolve().parents[1]
+    packaged = root / "native" / name
+    if packaged.is_file():
+        return packaged
+    platform = "macos" if sys.platform == "darwin" else "windows" if sys.platform == "win32" else "linux"
+    return root / f"build/pc-engine-{platform}/install/lib" / name
 
 
 def supports_four_round(library=None):

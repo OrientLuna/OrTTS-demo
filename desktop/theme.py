@@ -25,6 +25,9 @@ def _pick_font(root):
     available = {name.casefold(): name for name in font.families(root)}
     if sys.platform == "darwin":
         candidates = ("sf pro text", "pingfang sc", "helvetica neue", "helvetica")
+    elif sys.platform == "win32":
+        candidates = ("microsoft yahei ui", "microsoft yahei", "segoe ui",
+                      "noto sans cjk sc", "arial")
     else:
         candidates = (
             "noto sans cjk sc",

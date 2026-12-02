@@ -18,7 +18,7 @@ In addition to the first-party **OrTTS** speech synthesis models, the project in
 | iOS ARM64 | UIKit 3-tab Demo (streaming playback, voice cloning via audio import or recording + `.f32` export, ASR recording & file transcription, model download & folder import, bilingual CN/EN UI); self-build & signing required | [iOS Guide](apple/README.md) |
 | macOS Apple Silicon | 3-tab desktop GUI (unified iOS-style theme), voice cloning & `.f32` export, bilingual CN/EN UI, resumable downloads & `.app` / DMG packaging | [Desktop Guide](desktop/README.md) |
 | Linux | 3-tab desktop GUI (shared theme with macOS), ALSA streaming playback, folder bundle build | [Linux Desktop](linux/README.md) |
-| Windows | Native runtime library & desktop client planned | [Roadmap](#roadmap) |
+| Windows x64 | 3-tab desktop GUI (shared macOS/Linux theme), WinMM stream playback, folder bundle | [Windows desktop](windows/README_EN.md) |
 
 ### Android Quick Start
 
@@ -68,13 +68,15 @@ Preset voices (`Female 1` / `Female 2` / `Male 1` / `Male 2`) ship inside each m
 - [x] Incremental SDK runtime capabilities: hot speaker switching (file path / in-memory vector), request-level `speed`, structured capability discovery & `runtime.json` contract, SenseVoice segmented streaming, `ORTTS_EMBED_DEV_RPATH=1`, and high-level voice cloning + `.f32` export APIs.
 - [x] macOS Developer ID signed & notarized DMG release.
 - [ ] Incrementally restore third-party TTS (Kokoro / PocketTTS / Piper / Kitten / MOSS-TTS-Nano / ZipVoice) and multi-model ASR (SenseVoice / Moonshine / Paraformer) as modular plugins on the standalone `ortts-engine`.
-- [ ] Windows native runtime & desktop client; universal Linux distribution packages (AppImage / `.deb`).
+- [x] Windows x64 native runtime (`ortts.dll`), CLI (`ortts-tts.exe`) and desktop folder bundle (shared UI, WinMM stream playback).
+- [ ] Windows standalone GUI executable / installer (PyInstaller / MSI) and ARM64 builds.
+- [ ] Universal Linux distribution packages (AppImage / `.deb`).
 - [ ] Apple Core ML / Metal, Qualcomm QNN hardware acceleration roadmap.
 
 ## Documentation
 
 - [Build & Dev Setup](docs/BUILD.md)
-- [Desktop Guide (macOS / Linux)](desktop/README.md) · [Linux Guide](linux/README.md)
+- [Desktop Guide (macOS / Linux)](desktop/README.md) · [Linux Guide](linux/README.md) · [Windows Guide](windows/README_EN.md)
 - [Apple (iOS / macOS CLI) Guide](apple/README.md) · [Mobile Speech Demo](docs/MOBILE_SPEECH_DEMO.md)
 - [C ABI Integration](runtime/README.md) · [Rust SDK](runtime/rust/README.md) · [Speech SDK](runtime/SPEECH.md) · [Incremental SDK Notes](docs/development/sdk-incremental-requirements-2026-11-27.md)
 - [Model Assets](docs/MODEL_ASSETS.md) · [CPU Profiles](docs/CPU_PROFILES.md) · [Full Docs Index](docs/README.md)

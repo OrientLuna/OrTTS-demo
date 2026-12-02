@@ -62,7 +62,9 @@ if(ORTTS_ENGINE_PREFIX)
       INTERFACE_INCLUDE_DIRECTORIES "${_ortts_include_dir}"
     )
   else()
-    if(APPLE)
+    if(WIN32)
+      set(_ortts_lib_names ortts)
+    elseif(APPLE)
       set(_ortts_lib_names libortts.dylib ortts)
     else()
       set(_ortts_lib_names libortts.so ortts)
@@ -76,6 +78,17 @@ if(ORTTS_ENGINE_PREFIX)
     if(NOT ORTTS_PREBUILT_LIBRARY)
       message(FATAL_ERROR "Prebuilt libortts not found under ORTTS_ENGINE_PREFIX=${_ortts_prefix}")
     endif()
+    if(WIN32)
+      find_file(ORTTS_PREBUILT_RUNTIME
+        NAMES ortts.dll
+        PATHS "${_ortts_prefix}/lib" "${_ortts_prefix}/bin" "${_ortts_prefix}"
+        NO_DEFAULT_PATH
+        NO_CMAKE_FIND_ROOT_PATH
+      )
+      if(NOT ORTTS_PREBUILT_RUNTIME)
+        message(FATAL_ERROR "Prebuilt ortts.dll not found under ORTTS_ENGINE_PREFIX=${_ortts_prefix}")
+      endif()
+    endif()
 
     if(EXISTS "${_ortts_prefix}/include/ortts_engine.h" AND EXISTS "${_ortts_prefix}/include/audiocpp.h")
       set(_ortts_include_dir "${_ortts_prefix}/include")
@@ -86,10 +99,18 @@ if(ORTTS_ENGINE_PREFIX)
     endif()
 
     add_library(ortts_runtime SHARED IMPORTED GLOBAL)
-    set_target_properties(ortts_runtime PROPERTIES
-      IMPORTED_LOCATION "${ORTTS_PREBUILT_LIBRARY}"
-      INTERFACE_INCLUDE_DIRECTORIES "${_ortts_include_dir}"
-    )
+    if(WIN32)
+      set_target_properties(ortts_runtime PROPERTIES
+        IMPORTED_LOCATION "${ORTTS_PREBUILT_RUNTIME}"
+        IMPORTED_IMPLIB "${ORTTS_PREBUILT_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${_ortts_include_dir}"
+      )
+    else()
+      set_target_properties(ortts_runtime PROPERTIES
+        IMPORTED_LOCATION "${ORTTS_PREBUILT_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${_ortts_include_dir}"
+      )
+    endif()
 
     set(_ortts_prebuilt_extra_libs "")
     if(ORTTS_ANDROID_CPU_AUTO)
@@ -130,6 +151,15 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     target_link_libraries(ortts-tts PRIVATE log)
     target_link_options(ortts-tts PRIVATE "-Wl,-z,max-page-size=16384")
   endif()
+  if(WIN32)
+    if(MINGW)
+      # Match the self-contained DLL: no MinGW runtime DLLs beside the CLI.
+      target_link_options(ortts-tts PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_custom_command(TARGET ortts-tts POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:ortts_runtime>" "$<TARGET_FILE_DIR:ortts-tts>")
+  endif()
   install(TARGETS ortts-tts RUNTIME DESTINATION bin BUNDLE DESTINATION bin)
 endif()
 
@@ -151,7 +181,11 @@ if(ORTTS_BUILD_ENGINE_PLUGIN)
     endif()
   elseif(ORTTS_ENGINE_PREFIX)
     add_custom_target(ortts_engine)
-    install(PROGRAMS "${ORTTS_PREBUILT_LIBRARY}" DESTINATION lib COMPONENT Engine)
+    if(WIN32)
+      install(PROGRAMS "${ORTTS_PREBUILT_RUNTIME}" DESTINATION lib COMPONENT Engine)
+    else()
+      install(PROGRAMS "${ORTTS_PREBUILT_LIBRARY}" DESTINATION lib COMPONENT Engine)
+    endif()
     if(ORTTS_ANDROID_CPU_AUTO)
       install(PROGRAMS ${_ortts_prebuilt_extra_libs} DESTINATION lib COMPONENT Engine)
     endif()

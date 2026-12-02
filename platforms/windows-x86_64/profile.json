@@ -1,0 +1,8 @@
+{
+  "platform": "windows-x86_64",
+  "abi": "x86_64-w64-mingw32",
+  "libc": "msvcrt (MSYS2 mingw64); MinGW runtime statically linked",
+  "default_isa": "x86_64 baseline (SSE4.2/FMA/F16C/BMI2/AVX/AVX2 via x86_64-avx2 profile)",
+  "backend": "CPU",
+  "validation": "MSYS2 mingw64 GCC 16.2 + CMake 4.5 + Ninja on Windows 10/11 x64"
+}

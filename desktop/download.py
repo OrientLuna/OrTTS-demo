@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
@@ -211,17 +212,34 @@ def receive_file(root, target, entry, url, source, progress, cancel, notify):
 
 @contextmanager
 def package_lock(root):
-    # Linux/macOS advisory lock is released automatically on process exit.
-    import fcntl
+    # Advisory lock released automatically on process exit. Windows has no
+    # fcntl; msvcrt locks a byte range of the same dedicated lock file.
     target = guarded_target(root, ".ortts-download.lock")
     fd = os.open(target, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    busy = "此目录正在被另一实例下载，请等待其完成或选择其他位置"
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError("此目录正在被另一实例下载，请等待其完成或选择其他位置") from None
+        if sys.platform == "win32":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise RuntimeError(busy) from None
+        else:
+            import fcntl
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError(busy) from None
         yield
     finally:
+        if sys.platform == "win32":
+            import msvcrt
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
         os.close(fd)
 
 

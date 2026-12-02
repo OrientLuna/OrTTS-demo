@@ -5,6 +5,7 @@ import math
 import shutil
 import subprocess
 import sys
+import time
 import wave
 
 
@@ -26,9 +27,19 @@ def write_wav(audio, path):
 class Player:
     def __init__(self):
         self.process = None
+        self._started = None
+        self._duration = 0.0
 
     def play(self, path):
         self.stop()
+        if sys.platform == "win32":
+            import winsound
+            with wave.open(str(Path(path).resolve())) as wav:
+                self._duration = wav.getnframes() / float(wav.getframerate())
+            winsound.PlaySound(str(Path(path).resolve()),
+                               winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+            self._started = time.monotonic()
+            return
         command = "/usr/bin/afplay" if sys.platform == "darwin" else shutil.which("aplay")
         if not command:
             raise RuntimeError("未找到系统播放器，仍可保存 WAV")
@@ -36,6 +47,11 @@ class Player:
                                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
     def poll(self):
+        if sys.platform == "win32":
+            if self._started is None or time.monotonic() - self._started < self._duration:
+                return None
+            self._started = None
+            return True
         if self.process is None or self.process.poll() is None:
             return None
         process, self.process = self.process, None
@@ -45,6 +61,12 @@ class Player:
         return True
 
     def stop(self):
+        if sys.platform == "win32":
+            if self._started is not None:
+                import winsound
+                winsound.PlaySound(None, winsound.SND_PURGE)
+            self._started = None
+            return
         if self.process is not None:
             if self.process.poll() is None:
                 self.process.terminate()

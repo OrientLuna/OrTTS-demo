@@ -15,7 +15,20 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#if defined(_WIN32)
+// The CLI and runtime headers use POSIX setenv/unsetenv; map TMPDIR for code
+// that resolves the standard Windows TMP/TEMP variables instead.
+static int setenv(const char*name,const char*value,int){if(!value)return -1;_putenv_s(name,value);if(std::string(name)=="TMPDIR"){_putenv_s("TEMP",value);_putenv_s("TMP",value);}return 0;}
+static int unsetenv(const char*name){_putenv_s(name,"");return 0;}
+#endif
 namespace fs=std::filesystem;
+static std::string utf8_path(const fs::path&p){
+#ifdef _WIN32
+ return p.u8string();
+#else
+ return p.string();
+#endif
+}
 void check(audiocpp_status s){if(s!=AUDIOCPP_OK)throw std::runtime_error(audiocpp_last_error());}
 void u32(std::ostream&f,uint32_t x){for(int i=0;i<4;++i)f.put(char((x>>(8*i))&255));}
 void u16(std::ostream&f,uint16_t x){f.put(char(x&255));f.put(char(x>>8));}
@@ -90,8 +103,8 @@ int main(int argc,char**argv){try{
   setenv("ORTTS_P3_SCHEDULE",p3_schedule.c_str(),1);
  }
 
- for(auto kv:ortts::inference::environment_defaults)setenv(kv.first,kv.second,1);setenv("ORTTS_PRIVATE_BASE_DETOK_GGUF",a.at("--base-decoder").c_str(),1);setenv("ORTTS_PRIVATE_BRIDGE_MANIFEST_SHA256",a.at("--manifest-sha").c_str(),1);setenv("ORTTS_EXPORT_GENERATED_CODES_DIR",out.c_str(),1);
- fs::create_directory(out/"tmp");setenv("TMPDIR",(out/"tmp").c_str(),1);check(audiocpp_ortts_trace_file((out/"trace.log").c_str()));
+ for(auto kv:ortts::inference::environment_defaults)setenv(kv.first,kv.second,1);setenv("ORTTS_PRIVATE_BASE_DETOK_GGUF",a.at("--base-decoder").c_str(),1);setenv("ORTTS_PRIVATE_BRIDGE_MANIFEST_SHA256",a.at("--manifest-sha").c_str(),1);setenv("ORTTS_EXPORT_GENERATED_CODES_DIR",utf8_path(out).c_str(),1);
+ fs::create_directory(out/"tmp");setenv("TMPDIR",utf8_path(out/"tmp").c_str(),1);check(audiocpp_ortts_trace_file(utf8_path(out/"trace.log").c_str()));
  const auto load_start=std::chrono::steady_clock::now();Handles h;check(audiocpp_registry_create(nullptr,&h.r));audiocpp_model_config mc{"qwen3_tts",nullptr,nullptr,nullptr};check(audiocpp_model_load(h.r,a.at("--model").c_str(),&mc,nullptr,&h.m));h.o=audiocpp_options_create();if(!h.o)throw std::runtime_error("options allocation failed");
  auto option=[&](const char*k,const std::string&v){check(audiocpp_options_set(h.o,k,v.c_str()));};
  option("qwen3_tts.fixed_speaker_f32",a.at("--speaker"));option("qwen3_tts.lfm_b0_bundle",a.at("--bridge"));

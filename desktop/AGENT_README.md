@@ -11,10 +11,11 @@
 - `download.py`：共享 HTTPS 下载、断点、校验与文件复用；不依赖播放后端。
 - `engine.py`：ctypes 显式声明 C ABI，自研模型使用 `runtime/include/ortts_engine.h`；不猜结构体。
 - `worker.py`：单一任务队列与固定推理线程。创建、推理、读取线程本地错误及释放均在 worker。
-- `audio.py`：有限 F32 校验、限幅转 PCM16 WAV、macOS `afplay` 合成后播放。
+- `audio.py`：有限 F32 校验、限幅转 PCM16 WAV；macOS `afplay`、Linux `aplay`、Windows `winsound` 整段播放。
 - `../linux/`：独立启动器和 PCM 回调队列 / `aplay` 流式播放。
+- `../windows/`：独立启动器和 PCM 回调队列 / WinMM `waveOut` 流式播放；整段重播用 `winsound`。
 - macOS 包为 arm64 CPU baseline；随包运行时启用 `--speech`（及可选 Sherpa）时展示对应第三方 TTS/ASR 页面，缺符号时自动隐藏或提示不支持。
-- Windows 的 DLL、播放和打包未完成；不能把 macOS 产物改名当跨平台包。
+- Windows 使用 `ortts.dll`（MinGW 静态运行时）与 `windows.build` 文件夹包；不能把 macOS / Linux 产物改名当跨平台包。
 
 ## 生命周期与文件约定
 

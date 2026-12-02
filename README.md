@@ -18,7 +18,7 @@
 | iOS ARM64 | UIKit 3 标签页 Demo（流式播放、录音与文件识别、模型下载与导入）；需自行构建签名 | [iOS 使用](apple/README.md) |
 | macOS Apple Silicon | 3 标签页桌面 GUI（统一 iOS 风格主题）、模型下载与导入、`.app` / DMG 打包 | [桌面版说明](desktop/README.md) |
 | Linux | 3 标签页桌面 GUI（与 macOS 共用主题）、ALSA 边合成边播放、文件夹包构建 | [Linux 桌面版](linux/README.md) |
-| Windows | 原生运行库与桌面客户端规划中 | [开发计划](#开发计划) |
+| Windows x64 | 3 标签页桌面 GUI（与 macOS / Linux 共用主题）、WinMM 边合成边播放、文件夹包构建 | [Windows 桌面版](windows/README.md) |
 
 ### Android 快速开始
 
@@ -68,13 +68,15 @@
 - [x] SDK 增量运行时能力：单引擎热切说话人（文件/内存向量）、请求级 `speed` 语速调节、结构化能力自描述与 `runtime.json` 契约、SenseVoice 内建分段流式、`ORTTS_EMBED_DEV_RPATH=1` 开发开关。
 - [x] macOS Developer ID 正式签名与公证 DMG 发布。
 - [ ] 基于新版独立 `ortts-engine` 模块化架构逐步恢复第三方 TTS（Kokoro / PocketTTS / Piper / Kitten / MOSS-TTS-Nano / ZipVoice）与多模型 ASR（SenseVoice / Moonshine / Paraformer）支持。
-- [ ] Windows 原生运行库与桌面客户端；Linux 发行版通用打包（AppImage / `.deb`）。
+- [x] Windows x64 原生运行库（`ortts.dll`）、CLI（`ortts-tts.exe`）与桌面客户端文件夹包（共享 UI、WinMM 流式播放）。
+- [ ] Windows 独立 GUI 可执行文件 / 安装器（PyInstaller / MSI）与 ARM64 构建。
+- [ ] Linux 发行版通用打包（AppImage / `.deb`）。
 - [ ] Apple Core ML / Metal、高通 QNN 等硬件加速路线。
 
 ## 文档导航
 
 - [构建与开发环境](docs/BUILD.md)
-- [桌面端说明（macOS / Linux）](desktop/README.md) · [Linux 专属说明](linux/README.md)
+- [桌面端说明（macOS / Linux）](desktop/README.md) · [Linux 专属说明](linux/README.md) · [Windows 桌面版](windows/README.md)
 - [Apple（iOS / macOS CLI）说明](apple/README.md) · [多模型 Demo 使用指南](docs/MOBILE_SPEECH_DEMO.md)
 - [C ABI 集成](runtime/README.md) · [Rust SDK](runtime/rust/README.md) · [多模型语音 SDK](runtime/SPEECH.md) · [SDK 增量实现记录](docs/development/sdk-incremental-requirements-2026-11-27.md)
 - [模型准备](docs/MODEL_ASSETS.md) · [CPU 构建档位](docs/CPU_PROFILES.md) · [完整文档索引](docs/README.md)

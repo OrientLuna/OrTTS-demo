@@ -3,6 +3,20 @@
 #include <cstdlib>
 namespace ortts::ptq {
 struct PTQPolicy {bool present=false,lazy=false;int type=8;};
+inline void set_env(const char*name,const char*value){
+#ifdef _WIN32
+ _putenv_s(name,value);
+#else
+ setenv(name,value,1);
+#endif
+}
+inline void unset_env(const char*name){
+#ifdef _WIN32
+ _putenv_s(name,"");
+#else
+ unsetenv(name);
+#endif
+}
 inline PTQPolicy policy(const std::string&root,const std::string&variant){
  PTQPolicy p;
  if(!pack::fs::exists(pack::fs::path(root)/"model.json")&&!pack::fs::exists(pack::fs::path(root)/"download-manifest.json")&&!pack::fs::exists(pack::fs::path(root)/"DOWNLOAD_MANIFEST.json"))return p;
@@ -16,7 +30,7 @@ inline PTQPolicy policy(const std::string&root,const std::string&variant){
 }
 inline void apply(const PTQPolicy&p){
  // Invoke only AFTER releasing the previous model/session. No active engines overlap.
- if(p.lazy)setenv("ORTTS_LAZY_IMPORT_SCRATCH","1",1);else unsetenv("ORTTS_LAZY_IMPORT_SCRATCH");
- if(p.present)setenv("ORTTS_QA_EXPECT_TALKER_TYPE",std::to_string(p.type).c_str(),1);else unsetenv("ORTTS_QA_EXPECT_TALKER_TYPE");
+ if(p.lazy)set_env("ORTTS_LAZY_IMPORT_SCRATCH","1");else unset_env("ORTTS_LAZY_IMPORT_SCRATCH");
+ if(p.present)set_env("ORTTS_QA_EXPECT_TALKER_TYPE",std::to_string(p.type).c_str());else unset_env("ORTTS_QA_EXPECT_TALKER_TYPE");
 }
 }

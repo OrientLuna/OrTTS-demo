@@ -45,3 +45,6 @@ local.properties
 
 /AGENTS.md
 /benchmarks/cpu-reference-20261029.json
+
+# PyInstaller output from local release builds
+/OrTTS-*.spec

@@ -1,7 +1,7 @@
 """Host-side safety tests; synthetic manifests are trusted only within each test."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, main, mock
+from unittest import TestCase, main, mock, skipUnless
 import ctypes
 import hashlib
 import json
@@ -9,6 +9,7 @@ import math
 import os
 import struct
 import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 import wave
@@ -220,6 +221,7 @@ class AudioAndABITests(TestCase):
         with self.assertRaises(OSError):
             Engine("/nonexistent/ortts.dylib")
 
+    @skipUnless(sys.platform != "win32", "Windows uses the winsound backend")
     def test_player_does_not_use_shell(self):
         with mock.patch("desktop.audio.subprocess.Popen") as popen:
             player = Player()

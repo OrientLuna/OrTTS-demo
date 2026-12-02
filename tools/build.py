@@ -60,6 +60,8 @@ def commands(a):
             cmd.append("-DORTTS_BUILD_ANDROID_JNI=ON")
         if a.platform == "linux-x86_64":
             cmd.append("-DORTTS_CPU_PROFILE=" + getattr(a, "profile", "x86_64-avx2"))
+        elif a.platform == "windows-x86_64":
+            cmd.append("-DORTTS_CPU_PROFILE=" + getattr(a, "profile", "x86_64-avx2"))
         elif a.platform == "linux-aarch64":
             cmd += [
                 "-DCMAKE_TOOLCHAIN_FILE=" + str(ROOT / "platforms/linux-aarch64/toolchain.cmake"),
@@ -83,7 +85,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cmake", default="cmake")
     p.add_argument("--ninja", type=Path)
-    p.add_argument("--platform", choices=["android-arm64", "linux-aarch64", "linux-x86_64"], required=True)
+    p.add_argument("--platform", choices=["android-arm64", "linux-aarch64", "linux-x86_64", "windows-x86_64"], required=True)
     p.add_argument("--engine-dir", type=Path, help="Prebuilt ortts-engine build or install directory to inherit")
     p.add_argument("--engine-source", type=Path, default=ROOT / "third_party/ortts-engine")
     p.add_argument("--out", type=Path)

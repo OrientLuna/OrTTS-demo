@@ -14,6 +14,7 @@ TARGETS = {
     "android-arm64": ("arm64-baseline", "arm64-dotprod", "arm64-i8mm", "arm64-auto"),
     "macos-arm64": ("arm64-baseline", "arm64-dotprod", "arm64-i8mm"),
     "macos-x86_64": ("x86_64-baseline", "x86_64-avx2"),
+    "windows-x86_64": ("x86_64-baseline", "x86_64-avx2"),
     "ios-arm64": ("arm64-baseline", "arm64-dotprod", "arm64-i8mm"),
     "ios-simulator-arm64": ("arm64-baseline",),
 }
@@ -138,6 +139,10 @@ def main():
     if apple and platform.system() != "Darwin":
         raise RuntimeError("Apple SDK builds require a Mac with Xcode")
     if a.target == "linux-x86_64" and platform.machine() not in ("x86_64", "AMD64"):
+        raise RuntimeError("Use an x86_64 host for this native target")
+    if a.target == "windows-x86_64" and platform.system() != "Windows":
+        raise RuntimeError("Use a Windows host with a MinGW-w64 or MSVC toolchain for this target")
+    if a.target == "windows-x86_64" and platform.machine() not in ("AMD64", "x86_64"):
         raise RuntimeError("Use an x86_64 host for this native target")
 
     out.mkdir(parents=True, exist_ok=a.rebuild)
