@@ -42,7 +42,7 @@ def main():
         if path.is_file():
             shutil.copy2(path, args.output / path.name)
     launcher = args.output / "ortts"
-    launcher.write_text('#!/bin/sh\nset -eu\nHERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\ncd "$HERE"\nexport PYTHONDONTWRITEBYTECODE=1\nexec python3 -m linux.app --library "$HERE/native/libortts.so" "$@"\n')
+    launcher.write_text('#!/bin/sh\nset -eu\nSELF=$(readlink -f -- "$0" 2>/dev/null || printf "%s\\n" "$0")\nHERE=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)\ncd "$HERE"\nexport PYTHONDONTWRITEBYTECODE=1\nexec python3 -m linux.app --library "$HERE/native/libortts.so" "$@"\n')
     launcher.chmod(0o755)
     report = {"source_head": head, "uncommitted_source": bool(dirty), "platform": platform.platform(),
               "architecture": platform.machine(), "libc": platform.libc_ver(), "native_dependencies": dependencies,

@@ -719,15 +719,35 @@ class App:
                 elif event == "audio":
                     self.wav = value["path"]
                     self.last_audio = value
-                    self.status.set(f"合成完成 · {value['seconds']:.2f} 秒音频 · 24 kHz / 单声道 · 模型句柄复用")
+                    seconds = value["seconds"]
+                    gen_ms = value.get("generation_ms", -1)
+                    api_ms = value.get("api_ms", 0.0)
+                    eff_ms = gen_ms if gen_ms and gen_ms > 0 else api_ms
+                    rtf = (eff_ms / 1000.0 / seconds) if (seconds > 0 and eff_ms > 0) else 0.0
+                    rtf_tag = f" · RTF {rtf:.3f}" if rtf > 0 else ""
                     if self.streaming:
                         self.player.finish()
-                        first = value['first_pcm_ms']
-                        self.status.set(f"语音已生成 · {value['seconds']:.2f} 秒 · 可重播或保存 WAV")
-                        timing = f"{first:.0f} ms" if first >= 0 else "未知"
-                        self.transfer.set(f"首 PCM 就绪 {timing} · {value['chunks']} 个音频块 · 非扬声器发声时间")
-                    elif self.autoplay.get():
-                        self.play()
+                        first = value["first_pcm_ms"]
+                        self.status.set(self.tr(
+                            f"语音已生成 · {seconds:.2f} 秒{rtf_tag} · 可重播或保存 WAV",
+                            f"Synthesized · {seconds:.2f}s{rtf_tag} · Ready to replay or save WAV",
+                        ))
+                        timing = f"{first:.0f} ms" if first >= 0 else self.tr("未知", "unknown")
+                        self.transfer.set(self.tr(
+                            f"生成耗时 {eff_ms / 1000.0:.2f}s · RTF {rtf:.3f} · 首 PCM {timing} · {value['chunks']} 个音频块",
+                            f"Synth {eff_ms / 1000.0:.2f}s · RTF {rtf:.3f} · First PCM {timing} · {value['chunks']} chunks",
+                        ))
+                    else:
+                        self.status.set(self.tr(
+                            f"合成完成 · {seconds:.2f} 秒{rtf_tag} · 24 kHz / 单声道 · 模型句柄复用",
+                            f"Done · {seconds:.2f}s{rtf_tag} · 24 kHz / Mono · Handle reused",
+                        ))
+                        self.transfer.set(self.tr(
+                            f"合成耗时 {eff_ms / 1000.0:.2f}s · RTF {rtf:.3f} · 模型已常驻复用",
+                            f"Synth {eff_ms / 1000.0:.2f}s · RTF {rtf:.3f} · Model resident",
+                        ))
+                        if self.autoplay.get():
+                            self.play()
                     self.model_status.set(f"已加载 · {self.variant.get()} · {self.voice.get()}")
                 elif event in ("error", "cancelled"):
                     if self.streaming:

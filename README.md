@@ -49,6 +49,8 @@
 
 ### 其他 TTS / ASR 后端
 
+> **版本过渡说明（`v0.5.0` 架构升级与后续恢复计划）**：在 **`v0.4.4-fix.1` 及更早版本**（基于原 `audio.cpp` + `sherpa-onnx` 一体化运行时）中，下述第三方 TTS 与 ASR 后端均已在应用中直接集成可用；从 **`v0.5.0`** 起，项目底层升级切换为轻量独立的 **`ortts-engine`**（当前发布包默认以 `ORTTS_WITH_SPEECH=0` 编译以聚焦自研引擎与音色克隆，同时移除 `audio.cpp` / `sentencepiece` 等重型依赖），因此 **`v0.5.0` 发布版中「其他语音合成 / 语音识别」标签页暂未启用**。后续会在新底座上通过模块化插件/独立运行时逐步恢复第三方 TTS 与多模型 ASR 支持；如需立即完整体验下列第三方后端，可暂时下载 [v0.4.4-fix.1 Release](https://github.com/OrientLuna/OrTTS-demo/releases/tag/v0.4.4-fix.1)。
+
 | 用途 | 后端 | 接入平台 |
 |---|---|---|
 | 语音合成 | Kokoro、PocketTTS、Piper、Kitten | Android / iOS / 桌面端（macOS、Linux） |
@@ -65,6 +67,7 @@
 - [x] 任务级协作式取消，以及 ggml 域内 / Sherpa 跨域并发推理。
 - [x] SDK 增量运行时能力：单引擎热切说话人（文件/内存向量）、请求级 `speed` 语速调节、结构化能力自描述与 `runtime.json` 契约、SenseVoice 内建分段流式、`ORTTS_EMBED_DEV_RPATH=1` 开发开关。
 - [x] macOS Developer ID 正式签名与公证 DMG 发布。
+- [ ] 基于新版独立 `ortts-engine` 模块化架构逐步恢复第三方 TTS（Kokoro / PocketTTS / Piper / Kitten / MOSS-TTS-Nano / ZipVoice）与多模型 ASR（SenseVoice / Moonshine / Paraformer）支持。
 - [ ] Windows 原生运行库与桌面客户端；Linux 发行版通用打包（AppImage / `.deb`）。
 - [ ] Apple Core ML / Metal、高通 QNN 等硬件加速路线。
 

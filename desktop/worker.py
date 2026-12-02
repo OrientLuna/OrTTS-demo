@@ -115,7 +115,9 @@ class Worker:
                             if old != path:
                                 old.unlink(missing_ok=True)
                         self.events.put(("audio", {"path": path, "seconds": len(audio.f32) / 4 / audio.sample_rate,
-                                                   "api_ms": audio.api_ms, "loads": self.engine.loads,
+                                                   "api_ms": audio.api_ms,
+                                                   "generation_ms": getattr(audio, "generation_ms", -1),
+                                                   "loads": self.engine.loads,
                                                    "first_pcm_ms": audio.first_pcm_ms, "chunks": audio.chunks}))
                     elif action == "clone_wav":
                         if pack is None:

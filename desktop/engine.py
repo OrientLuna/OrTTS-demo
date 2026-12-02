@@ -75,6 +75,7 @@ class Audio:
     api_ms: float
     first_pcm_ms: float = -1
     chunks: int = 0
+    generation_ms: float = -1
 
 
 class Engine:
@@ -249,7 +250,7 @@ class Engine:
             metrics = Metrics()
             self._check(self.lib.ortts_audio_metrics(result, C.byref(metrics)))
             return Audio(C.string_at(ptr, count * C.sizeof(C.c_float)), rate, metrics.api_ms,
-                         metrics.first_pcm_ms, metrics.chunks)
+                         metrics.first_pcm_ms, metrics.chunks, metrics.generation_ms)
         finally:
             if result:
                 self.lib.ortts_audio_free(result)

@@ -49,6 +49,8 @@ Preset voices (`Female 1` / `Female 2` / `Male 1` / `Male 2`) ship inside each m
 
 ### Other TTS / ASR Backends
 
+> **Architecture Transition Note (`v0.5.0` & Planned Restoration)**: All third-party TTS and ASR backends listed below were integrated and available in **`v0.4.4-fix.1` and earlier releases** (built on the legacy monolithic `audio.cpp` + `sherpa-onnx` runtime). Starting in **`v0.5.0`**, the core runtime migrated to the standalone lightweight **`ortts-engine`** (`ORTTS_WITH_SPEECH=0` by default to focus on first-party OrTTS synthesis & voice cloning while removing heavy `audio.cpp` / `sentencepiece` dependencies). As a result, the "Other TTS / ASR" tabs are temporarily disabled in `v0.5.0` release builds and will be restored incrementally as modular plugins on top of the new engine. If you need those third-party backends immediately, use [v0.4.4-fix.1 Release](https://github.com/OrientLuna/OrTTS-demo/releases/tag/v0.4.4-fix.1).
+
 | Task | Backends | Platforms |
 |---|---|---|
 | TTS | Kokoro, PocketTTS, Piper, Kitten | Android / iOS / Desktop (macOS, Linux) |
@@ -65,6 +67,7 @@ Preset voices (`Female 1` / `Female 2` / `Male 1` / `Male 2`) ship inside each m
 - [x] Task-level cooperative cancellation and concurrent inference across `ggml` / Sherpa runtimes.
 - [x] Incremental SDK runtime capabilities: hot speaker switching (file path / in-memory vector), request-level `speed`, structured capability discovery & `runtime.json` contract, SenseVoice segmented streaming, `ORTTS_EMBED_DEV_RPATH=1`, and high-level voice cloning + `.f32` export APIs.
 - [x] macOS Developer ID signed & notarized DMG release.
+- [ ] Incrementally restore third-party TTS (Kokoro / PocketTTS / Piper / Kitten / MOSS-TTS-Nano / ZipVoice) and multi-model ASR (SenseVoice / Moonshine / Paraformer) as modular plugins on the standalone `ortts-engine`.
 - [ ] Windows native runtime & desktop client; universal Linux distribution packages (AppImage / `.deb`).
 - [ ] Apple Core ML / Metal, Qualcomm QNN hardware acceleration roadmap.
 
