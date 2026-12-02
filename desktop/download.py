@@ -3,7 +3,7 @@ import hashlib
 from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import sys
@@ -138,7 +138,10 @@ def retain_partial(temp, reason):
 def receive_file(root, target, entry, url, source, progress, cancel, notify):
     """Resume only checked 206 responses; promote only a full trusted SHA match."""
     size, digest = entry["bytes"], entry["sha256"]
-    relative = str(target.parent.relative_to(root) / f".ortts-{digest}.part")
+    # Manifest-style POSIX path: str(WindowsPath) would inject backslashes and
+    # be rejected by safe_path before any byte is fetched.
+    relative = PurePosixPath(*target.parent.relative_to(root).parts,
+                             f".ortts-{digest}.part").as_posix()
     temp = guarded_target(root, relative)
     h, offset = hashlib.sha256(), 0
     if temp.exists():

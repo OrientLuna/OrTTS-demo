@@ -1,5 +1,6 @@
 """Windows-only safety tests for the WinMM playback queue; no physical device needed."""
 from array import array
+import hashlib
 from pathlib import Path
 import queue
 from tempfile import TemporaryDirectory
@@ -101,6 +102,25 @@ class PackageLockTests(TestCase):
                         pass
             with package_lock(root):
                 pass
+
+
+class DownloadPathTests(TestCase):
+    def test_partial_file_in_subdirectory_uses_posix_relative_path(self):
+        """WindowsPath stringification previously produced backslashes here."""
+        from desktop.download import receive_file
+        data = b"manifest-subdirectory" * 64
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source.bin"
+            source.write_bytes(data)
+            target = root / "P3" / "predictor" / "predictor.gguf"
+            target.parent.mkdir(parents=True)
+            entry = {"path": "P3/predictor/predictor.gguf", "bytes": len(data),
+                     "sha256": hashlib.sha256(data).hexdigest()}
+            receive_file(root, target, entry, "https://invalid.invalid/x", source,
+                         lambda text: None, None, lambda *args: None)
+            self.assertEqual(target.read_bytes(), data)
+            self.assertEqual(list(root.rglob("*.part")), [])
 
 
 if __name__ == "__main__":

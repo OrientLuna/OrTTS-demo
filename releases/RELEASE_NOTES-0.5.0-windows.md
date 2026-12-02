@@ -19,9 +19,9 @@ Get-FileHash .\OrTTS-0.5.0-windows-x64.exe -Algorithm SHA256
 ```
 
 ```
-b1288a03ea9c0f19f2e47b3eb46eb94e9d3814148d8d81dbf7df3ea588c557ae  OrTTS-0.5.0-windows-x64-CLI.zip
-eab0da569bb921a83b61a240dd609c3ac11a6f1ef90b2d279df055389dc05055  OrTTS-0.5.0-windows-x64-portable.zip
-cf916fd659602e26b7b68e70c1c64d3734ff6aab51d81812e11025c2b61672c1  OrTTS-0.5.0-windows-x64.exe
+b757e5f096eb58e578dcf78cfd19df81e6005d5e41e954dddfb8ef5263517cde  OrTTS-0.5.0-windows-x64-CLI.zip
+2277f8756cc6be19c18dabbcc48fa3bbf72ec508a374ebb82696e0cb64b590d5  OrTTS-0.5.0-windows-x64-portable.zip
+470aa3e51a24225623b0453f480bda5f86e9637aa43a6a39b37ca5b3061f3c16  OrTTS-0.5.0-windows-x64.exe
 ```
 
 ## 运行
