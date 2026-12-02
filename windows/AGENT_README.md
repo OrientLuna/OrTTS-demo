@@ -12,6 +12,9 @@
   首 PCM 就绪不等于扬声器发声；自动检查不能替代听感验收。
 - 运行时按 `AUDIOCPP_BUILD_DLL` 导出 C ABI；`ortts_engine.h` / `ortts_capi.h` 使用
   `__declspec(dllexport)`，MinGW 产出 `ortts.dll`（`PREFIX ""`）。
+- Windows 固定 `GGML_OPENMP=OFF`，使用 ggml 持久 threadpool（`ORTTS_CPU_POLL` 默认 100）。
+  MinGW libgomp 会为每个 token 图重新启动/回收 OpenMP 线程组，实测使 4 线程 RTF 从
+  0.52 退化到 1.22；8 线程更差（2.15）。不要用 OpenMP 构建 Windows 引擎。
 - `desktop/engine.py` 在 `win32` 下默认加载 `build/pc-engine-windows/install/lib/ortts.dll`。
 - MinGW 构建把 libgcc / libstdc++ / libgomp 静态链入 DLL；`objdump -p` 应只显示
   ADVAPI32 / KERNEL32 / msvcrt 等系统 DLL。
@@ -61,6 +64,7 @@ python -m windows.smoke --library build\pc-engine-windows\install\lib\ortts.dll 
   ABI1 加载、`engine_feature_version=3`、协作式取消 v1、C ABI `create` 错误路径、
   `ortts-tts.exe` CLI 构建与 `--help`（CLI 与 DLL 均静态链接 libgcc/libstdc++）、WinMM 静音流式播放、GUI 实例化与文件夹包启动器通过。
 - `objdump -p` 确认 DLL 只导入 ADVAPI32 / KERNEL32 / msvcrt，MinGW 运行时已静态链接。
-- 未下载模型权重：中英文合成、音质、RTF、实体声卡听感、长文本与下载流程均未验证。
+- 使用真实 S15 权重验证中英文合成：i7-13700H 4 线程 RTF 0.52（旧 MinGW OpenMP 构建 1.22），
+  同机 WSL Linux 为 0.55；音质/听感、长文本与完整 GB 级下载仍未做人工验收。
 - 未验证 ARM64 Windows、安装器/MSI、第三方 TTS/ASR 页面。
 

@@ -69,7 +69,10 @@ D:\OrTTS-Windows\ortts.bat
 2. 自研模型支持边生成边播放与随时停止；停止后已加载模型保留，无需重新加载即可继续合成。
 3. 音频设备异常时可用 `--audio-device N` 指定 WinMM `waveOut` 设备索引，默认使用系统映射器；音频不可用不影响 WAV 保存。
 4. 用户设置与输出音频默认保存在 `%LOCALAPPDATA%\OrTTS Desktop\`（`outputs\` 为 WAV），也可用 `--state-dir PATH` 自定义。
-5. 当前引擎按 `ORTTS_WITH_SPEECH=0` 构建，「其他语音合成 / 语音识别」标签页与 v0.5.0 的 macOS / Linux 版一致，暂不展示第三方后端。
+5. CPU 线程默认 4。Windows 构建使用 ggml 持久线程池（不使用 MinGW OpenMP）；在 i7-13700H 上
+   0.6B S15 实测 RTF ≈ 0.52，与同机 Linux 构建相当。若明显更慢，请确认使用的是当前构建的
+   `ortts.dll`，而不是旧的 OpenMP 版本。
+6. 当前引擎按 `ORTTS_WITH_SPEECH=0` 构建，「其他语音合成 / 语音识别」标签页与 v0.5.0 的 macOS / Linux 版一致，暂不展示第三方后端。
 
 构建、验收与验证边界见[开发与代理说明](AGENT_README.md)。
 

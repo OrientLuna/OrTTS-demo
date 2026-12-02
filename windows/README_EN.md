@@ -80,7 +80,10 @@ PE machine, ABI version, imports and per-file SHA256.
    failures never block saving the WAV.
 4. Settings and generated audio live under `%LOCALAPPDATA%\OrTTS Desktop\` (`outputs\` holds WAVs);
    override with `--state-dir`.
-5. The engine is built with `ORTTS_WITH_SPEECH=0`, matching the v0.5.0 macOS / Linux builds, so the
+5. CPU threads default to 4. Windows builds use ggml's persistent threadpool instead of MinGW
+   OpenMP; S15 on an i7-13700H measures RTF ~0.52, on par with the Linux build on the same machine.
+   If it is much slower, make sure the loaded `ortts.dll` is the current build.
+6. The engine is built with `ORTTS_WITH_SPEECH=0`, matching the v0.5.0 macOS / Linux builds, so the
    third-party TTS / ASR tabs stay hidden for now.
 
 See the [developer notes](AGENT_README.md) for build, acceptance and validation boundaries.

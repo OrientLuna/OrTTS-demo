@@ -19,9 +19,9 @@ Get-FileHash .\OrTTS-0.5.0-windows-x64.exe -Algorithm SHA256
 ```
 
 ```
-b757e5f096eb58e578dcf78cfd19df81e6005d5e41e954dddfb8ef5263517cde  OrTTS-0.5.0-windows-x64-CLI.zip
-2277f8756cc6be19c18dabbcc48fa3bbf72ec508a374ebb82696e0cb64b590d5  OrTTS-0.5.0-windows-x64-portable.zip
-470aa3e51a24225623b0453f480bda5f86e9637aa43a6a39b37ca5b3061f3c16  OrTTS-0.5.0-windows-x64.exe
+2723df0c295c6de16f6f653ed5f3a8933e5bf77df03f1268bd18a37b2d877bba  OrTTS-0.5.0-windows-x64-CLI.zip
+91c904be87c226b6be0f3c5b3fa307c5f79aaf27e05d9c3a84943351fa6f8d16  OrTTS-0.5.0-windows-x64-portable.zip
+bcbb12baf6d512e9cab843ba460d7e739ad538738c1bed88d254b54b5b54dd0c  OrTTS-0.5.0-windows-x64.exe
 ```
 
 ## 运行
@@ -34,12 +34,25 @@ b757e5f096eb58e578dcf78cfd19df81e6005d5e41e954dddfb8ef5263517cde  OrTTS-0.5.0-wi
 本构建为 **x86_64-avx2** 档位，要求 CPU 支持 AVX2/FMA/F16C。不支持 AVX2 的机器请自行用
 `--profile x86_64-baseline` 构建。
 
+## 性能
+
+Windows 构建关闭 MinGW OpenMP，改用 ggml 持久线程池（`ORTTS_CPU_POLL` 默认 100）。
+在 i7-13700H（6 P-core + 8 E-core）上，0.6B S15、8.24 s 音频、4 线程：
+
+| 构建 | 1 线程 | 4 线程 | 8 线程 |
+|---|---|---|---|
+| 旧版 MinGW OpenMP | RTF 1.17 | RTF 1.22 | RTF 2.15 |
+| 当前 ggml threadpool | RTF 1.18 | **RTF 0.52** | RTF 0.57 |
+
+同机 WSL Linux 构建（OpenMP）4 线程为 RTF 0.55。推荐 Windows 使用 4～6 线程。
+
 ## 已验证
 
 - `ortts.dll`：ABI1、`engine_feature_version=3`、协作式取消 v1；仅导入 KERNEL32 / msvcrt / ADVAPI32。
 - `ortts-tts.exe`：构建并运行 `--help`；仅导入 KERNEL32 / msvcrt / ortts.dll（MinGW 运行时静态链接）。
 - 单文件 GUI：窗口成功创建（`OrTTS · 本地语音`），包内 `native/ortts.dll` 正常加载。
 - Windows 下载目录锁：`msvcrt` 字节范围锁替换 POSIX `fcntl`，重复实例被拒绝、退出后释放。
+- 真实 S15 权重合成：4 线程 RTF ≈ 0.52（修复前 1.22），中英文短句与长句均通过。
 
 ## 未验证 / 已知限制
 
