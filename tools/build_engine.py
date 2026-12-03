@@ -129,6 +129,7 @@ def main():
         "engine_commit": git_head(engine_source),
         "argv": commands,
         "models_included": False,
+        "speech": False,
         "liquidcodec": True,
         "p3_four_round": True,
         "per_request_speaker": True,
