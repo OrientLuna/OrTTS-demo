@@ -34,6 +34,7 @@ if __name__ == "__main__":
     p.add_argument("--cpu-auto", action="store_true", help="Package baseline, DotProd and I8MM CPU modules together")
     p.add_argument("--android-isa", default="armv8.2-a+dotprod+i8mm+fp16", choices=ANDROID_CPU_PROFILES)
     p.add_argument("--qa", action="store_true")
+    p.add_argument("--gradle-online", action="store_true", help="Allow Gradle to fetch dependencies online (for fresh CI runners)")
     p.add_argument("--p3-four-preview-id", action="store_true", help="Use suffixed com.orient.ortts.p3fourfeature package id")
     a = p.parse_args()
 
@@ -94,7 +95,7 @@ if __name__ == "__main__":
         subprocess.run([str(strip_tool), "--strip-unneeded", *[str(libs / n) for n in to_strip if (libs / n).is_file()]], check=True)
 
     gradle = [
-        a.gradle, "--offline", "--no-daemon", "-p", str(ROOT / "android"),
+        a.gradle, *([] if a.gradle_online else ["--offline"]), "--no-daemon", "-p", str(ROOT / "android"),
         ":app:assembleRelease" if a.release else ":app:assembleDebug",
         "-PnativeLibsDir=" + str(libs.parent),
         "-PnativeCpuProfile=" + ("arm64-auto" if a.cpu_auto else ANDROID_CPU_PROFILES[a.android_isa]),
