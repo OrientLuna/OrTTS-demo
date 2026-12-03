@@ -14,10 +14,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from desktop.models import Cancelled, PACKAGES, safe_path, sha256_file, verify_pack
+from desktop.models import Cancelled, PACKAGES, safe_path, sha256_file, trusted_manifest_sha256s, verify_pack
 
 
-CHANNELS = {"ModelScope": "https://modelscope.cn/models/", "Hugging Face": "https://huggingface.co/"}
+CHANNELS = {
+    "ModelScope": "https://modelscope.cn/models/",
+    "HF Mirror": "https://hf-mirror.com/",
+    "Hugging Face": "https://huggingface.co/",
+}
 REPO_MANIFEST_URL = "https://modelscope.cn/models/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/v0.5.0/MANIFEST.json"
 MAX_MANIFEST = 2 * 1024 * 1024
 MAX_PACKAGE = 16 * 1024**3
@@ -102,7 +106,7 @@ def open_https(url, offset=0):
 
 
 def parse_manifest(data, package):
-    if len(data) > MAX_MANIFEST or hashlib.sha256(data).hexdigest() != PACKAGES[package][2]:
+    if len(data) > MAX_MANIFEST or hashlib.sha256(data).hexdigest() not in trusted_manifest_sha256s(package):
         raise ValueError("下载清单 SHA256 不匹配")
     doc = json.loads(data)
     if (doc.get("schema") != "ortts-download-manifest-v1" or

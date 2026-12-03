@@ -4,6 +4,8 @@ public class DownloadRouteTest {
  public static void main(String[] args)throws Exception{
   String hf="https://huggingface.co/a/b/resolve/pinned/model.gguf",ms="https://modelscope.cn/models/x/y/resolve/pinned/model.gguf",mirror=hf.replace("huggingface.co","hf-mirror.com");
   check(DownloadRoute.candidates(hf,Arrays.asList(ms),"auto","").equals(Arrays.asList(ms,mirror,hf)));
+  check(DownloadRoute.candidates(ms,Arrays.asList(hf),"hfmirror","").equals(Arrays.asList(mirror)));
+  check(DownloadRoute.candidates(ms,Arrays.asList(hf),"hf","").equals(Arrays.asList(hf)));
   check(DownloadRoute.candidates(hf,Arrays.asList(ms),"auto","hf").equals(Arrays.asList(hf,ms,mirror)));
   check(DownloadRoute.candidates(hf,Arrays.asList(ms),"hfmirror","").equals(Arrays.asList(mirror)));
   check(DownloadRoute.candidates(ms,Collections.emptyList(),"auto","hf").equals(Arrays.asList(ms)));

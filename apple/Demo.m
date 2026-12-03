@@ -231,7 +231,8 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
     UITapGestureRecognizer *dismiss=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKeyboard)]; dismiss.cancelsTouchesInView=NO; dismiss.delegate=self; [self.view addGestureRecognizer:dismiss];
     UIStackView *stack=[UIStackView new]; stack.axis=UILayoutConstraintAxisVertical; stack.spacing=14; stack.translatesAutoresizingMaskIntoConstraints=NO; [scroll addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[[scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor], [scroll.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor], [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor], [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor], [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:18], [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-24], [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:16], [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-16], [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32]]];
-    UILabel *title=[UILabel new]; title.text=@"OrTTS"; title.font=[UIFont systemFontOfSize:30 weight:UIFontWeightBold];
+    NSString *ver=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    UILabel *title=[UILabel new]; title.text=ver.length?[NSString stringWithFormat:@"OrTTS %@",ver]:@"OrTTS"; title.font=[UIFont systemFontOfSize:30 weight:UIFontWeightBold];
     UILabel *subtitle=[UILabel new]; subtitle.text=OrTTSText(@"选择模型和声音，即可离线朗读",@"Select a model and voice for offline TTS"); subtitle.textColor=UIColor.secondaryLabelColor; subtitle.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     UIStackView *titleStack=[[UIStackView alloc] initWithArrangedSubviews:@[title,subtitle]]; titleStack.axis=UILayoutConstraintAxisVertical; titleStack.spacing=4;
     UIButton *langButton=[self button:OrTTSText(@"EN",@"中文") action:@selector(toggleLanguage)];
@@ -348,7 +349,7 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
 - (void)downloadModelAllowMetered:(BOOL)allowMetered {
     NSString *variant=[self selectedVariant]; self.cancelled=NO; [self setWorking:YES]; [self message:@"正在获取模型清单…"];
     dispatch_async(OrTTSDemoQueue(), ^{
-        NSError *error=nil;NSData *data=nil;NSArray<NSURL*>*manifestURLs=OrTTSDownloadCandidates(self.ownModel[@"manifest_url"],nil,&error);
+        NSError *error=nil;NSData *data=nil;NSArray<NSURL*>*manifestURLs=OrTTSDownloadCandidates(self.ownModel[@"manifest_url"],self.ownModel[@"manifest_urls"],&error);
         for(NSURL*url in manifestURLs){if(self.cancelled)break;NSData*candidate=[NSData dataWithContentsOfURL:url options:0 error:&error];if(OrTTSVerifiedOwnModelManifest(candidate,self.ownModel)){data=candidate;error=nil;break;}error=[NSError errorWithDomain:@"OrTTSDownload" code:4 userInfo:@{NSLocalizedDescriptionKey:@"无法获取可信模型清单"}];}
         NSDictionary *manifest=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&error]:nil;
         NSArray *entries=[self entries:manifest variant:variant];
@@ -367,7 +368,15 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
             else if(error){[self finish:error.localizedDescription];return;}
             else {
                 [NSFileManager.defaultManager createDirectoryAtURL:target.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error];
-                NSString*primary=entry[@"url"]?:[manifest[@"base_url"] stringByAppendingString:entry[@"path"]];NSError*routeError=nil;NSArray<NSURL*>*candidates=OrTTSDownloadCandidates(primary,entry[@"download_urls"],&routeError);BOOL installed=NO;
+                NSMutableArray*altURLs=[NSMutableArray new];
+                if([entry[@"download_urls"] isKindOfClass:NSArray.class])[altURLs addObjectsFromArray:entry[@"download_urls"]];
+                if([self.ownModel[@"manifest_urls"] isKindOfClass:NSArray.class]&&[entry[@"path"] isKindOfClass:NSString.class]){
+                    for(id m in self.ownModel[@"manifest_urls"])if([m isKindOfClass:NSString.class]&&[m hasSuffix:@"/DOWNLOAD_MANIFEST.json"]){
+                        NSString*mBase=[m substringToIndex:((NSString*)m).length-@"DOWNLOAD_MANIFEST.json".length];
+                        [altURLs addObject:[mBase stringByAppendingString:entry[@"path"]]];
+                    }
+                }
+                NSString*primary=entry[@"url"]?:[manifest[@"base_url"] stringByAppendingString:entry[@"path"]];NSError*routeError=nil;NSArray<NSURL*>*candidates=OrTTSDownloadCandidates(primary,altURLs,&routeError);BOOL installed=NO;
                 for(NSURL*url in candidates){if(self.cancelled)break;dispatch_semaphore_t done=dispatch_semaphore_create(0);__block NSString*failure=nil;
                     NSURLSessionConfiguration*config=OrTTSModelDownloadConfiguration(allowMetered);NSURLSession*session=[NSURLSession sessionWithConfiguration:config];
                     self.task=[session downloadTaskWithURL:url completionHandler:^(NSURL*temp,NSURLResponse*response,NSError*e){

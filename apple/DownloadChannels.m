@@ -8,8 +8,10 @@ NSString *OrTTSDownloadChannelName(NSURL *url){return Name(Channel(url));}
 void OrTTSDownloadSucceeded(NSURL *url){[NSUserDefaults.standardUserDefaults setObject:Channel(url) forKey:SuccessKey];}
 NSArray<NSURL *> *OrTTSDownloadCandidates(NSString *primary,NSArray *alternatives,NSError **error){
  NSMutableOrderedSet<NSString*>*addresses=[NSMutableOrderedSet new];if(primary)[addresses addObject:primary];for(id value in alternatives)if([value isKindOfClass:NSString.class])[addresses addObject:value];
- NSURL*original=[NSURL URLWithString:primary?:@""];NSString*channel=Channel(original);
- if([channel isEqual:@"hf"]||[channel isEqual:@"hfmirror"]){NSURLComponents*c=[NSURLComponents componentsWithURL:original resolvingAgainstBaseURL:NO];c.host=[channel isEqual:@"hf"]?@"hf-mirror.com":@"huggingface.co";if(c.URL)[addresses addObject:c.URL.absoluteString];}
+ for(NSString*raw in [addresses.array copy]){
+  NSURL*original=[NSURL URLWithString:raw];NSString*channel=Channel(original);
+  if([channel isEqual:@"hf"]||[channel isEqual:@"hfmirror"]){NSURLComponents*c=[NSURLComponents componentsWithURL:original resolvingAgainstBaseURL:NO];c.host=[channel isEqual:@"hf"]?@"hf-mirror.com":@"huggingface.co";if(c.URL)[addresses addObject:c.URL.absoluteString];}
+ }
  NSMutableArray<NSURL*>*valid=[NSMutableArray new];for(NSString *address in addresses){NSURL*u=[NSURL URLWithString:address];if(![u.scheme isEqual:@"https"]||!u.host.length||u.user||u.password){if(error)*error=[NSError errorWithDomain:@"OrTTSDownload" code:1 userInfo:@{NSLocalizedDescriptionKey:OrTTSText(@"模型下载地址需要有效HTTPS",@"Model download URL must use valid HTTPS")}];return @[];}[valid addObject:u];}
  NSString*mode=[NSUserDefaults.standardUserDefaults stringForKey:ModeKey]?:@"auto";NSArray*order=[mode isEqual:@"auto"]?@[[NSUserDefaults.standardUserDefaults stringForKey:SuccessKey]?:@"",@"modelscope",@"hfmirror",@"hf",@"custom"]:@[mode];NSMutableArray*result=[NSMutableArray new];
  for(NSString*choice in order)for(NSURL*u in valid)if([Channel(u)isEqual:choice]&&![result containsObject:u])[result addObject:u];

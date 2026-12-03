@@ -6,7 +6,7 @@
 #endif
 
 NSDictionary *OrTTSOwnPackageInfo(NSInteger kind) {
-    NSString *revision, *prefix, *hash, *directory;
+    NSString *revision, *prefix, *hash, *directory, *hfHash = nil;
     switch (kind) {
         case OrTTSOwnPackageQ8:
             revision=@"v0.3.1-preview"; prefix=@""; directory=@"models-liquid";
@@ -19,13 +19,16 @@ NSDictionary *OrTTSOwnPackageInfo(NSInteger kind) {
             hash=@"26cf9f79991fa38eb766541ee34a964c4521cb5130fd61034dad3302bebd0017"; break;
         case OrTTSOwnPackageS15:
             revision=@"v0.5.0"; prefix=@"variants/v0.5-s15/"; directory=@"models-v05-s15";
-            hash=@"86291b6f370c60c4703280eed3f596d15bad8ee65dc18074093a87759a74124a"; break;
+            hash=@"86291b6f370c60c4703280eed3f596d15bad8ee65dc18074093a87759a74124a";
+            hfHash=@"1c3c4a9295b5786406204df68eb0c1f1f45e335a5dbd1295aaff9bcb32cfe8a1"; break;
         case OrTTSOwnPackageG4:
             revision=@"v0.5.0"; prefix=@"variants/v0.5-g4/"; directory=@"models-v05-g4";
-            hash=@"46d8330a7586be9d9eb11639d51e902e4d222675bf524bf18f7b10f6540f0fd8"; break;
+            hash=@"46d8330a7586be9d9eb11639d51e902e4d222675bf524bf18f7b10f6540f0fd8";
+            hfHash=@"461970526d7ec007a9340ffa315049d09be4dcc99e69eca6a8644ab3c083a40a"; break;
         case OrTTSOwnPackageP5:
             revision=@"v0.5.0"; prefix=@"variants/v0.5-p5/"; directory=@"models-v05-p5";
-            hash=@"75f2b0fd661107836d1b2ef5e80006c4bb4ac8afa2a6c4a6f2964e9467fe8b76"; break;
+            hash=@"75f2b0fd661107836d1b2ef5e80006c4bb4ac8afa2a6c4a6f2964e9467fe8b76";
+            hfHash=@"33b78ebc0b2175288bbad738e9b3e1564ad0a33964d77bb4c34931f5ec2c7072"; break;
         case OrTTSOwnPackageFourRound:
             return @{@"id":@"research-four-round-expanded-1235",@"name":@"OrTTS 0.6B · 扩池四轮 P3 · 20261109-local-not-release",@"revision":@"20261109-local-not-release",@"manifest_url":@"",@"manifest_sha256":@"ebd5deee7981d75a9b927fc2fd0b0df404287a3c737702a09580d40d9c9cdedd",@"sha256":@"ebd5deee7981d75a9b927fc2fd0b0df404287a3c737702a09580d40d9c9cdedd",@"directory":@"models-p3-four-round",@"p3_only":@YES,@"supported_variants":@[@"P3"],@"voices":@[@"female",@"male"],@"decoder":@"liquidcodec",@"source":@"local-import"};
         default: return nil;
@@ -39,6 +42,11 @@ NSDictionary *OrTTSOwnPackageInfo(NSInteger kind) {
     if(kind==OrTTSOwnPackageS15)out[@"tier"]=@"s15";
     else if(kind==OrTTSOwnPackageG4)out[@"tier"]=@"g4";
     else if(kind==OrTTSOwnPackageP5)out[@"tier"]=@"p5";
+    if(hfHash){
+        NSString *hfURL=[@"https://huggingface.co/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/" stringByAppendingFormat:@"%@/%@DOWNLOAD_MANIFEST.json",revision,prefix];
+        out[@"manifest_urls"]=@[out[@"manifest_url"],hfURL];
+        out[@"manifest_sha256s"]=@[hash,hfHash];
+    }
     return out;
 }
 
@@ -47,7 +55,10 @@ NSDictionary *OrTTSVerifiedOwnModelManifest(NSData *data, NSDictionary *info) {
     unsigned char digest[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(data.bytes,(CC_LONG)data.length,digest);
     NSMutableString *hash=[NSMutableString new];
     for (NSUInteger i=0;i<sizeof(digest);i++) [hash appendFormat:@"%02x",digest[i]];
-    if (![hash isEqual:info[@"manifest_sha256"]]) return nil;
+    NSMutableSet<NSString*> *allowed=[NSMutableSet set];
+    if ([info[@"manifest_sha256"] isKindOfClass:NSString.class]) [allowed addObject:info[@"manifest_sha256"]];
+    if ([info[@"manifest_sha256s"] isKindOfClass:NSArray.class]) for (id item in info[@"manifest_sha256s"]) if ([item isKindOfClass:NSString.class]) [allowed addObject:item];
+    if (![allowed containsObject:hash]) return nil;
     id document=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![document isKindOfClass:NSDictionary.class] || ![document[@"revision"] isEqual:info[@"revision"]] || ![document[@"model_id"] isEqual:info[@"id"]] || ![document[@"schema"] isEqual:@"ortts-download-manifest-v1"]) return nil;
     return document;

@@ -5,6 +5,8 @@ import hashlib
 import json
 
 
+APP_VERSION = "0.5.1"
+
 PACKAGES = {
     "S15": ("0.6B · 均衡版 S15 (v0.5)", "v0.5.0", "86291b6f370c60c4703280eed3f596d15bad8ee65dc18074093a87759a74124a"),
     "G4": ("0.6B · 极速版 G4 (v0.5)", "v0.5.0", "46d8330a7586be9d9eb11639d51e902e4d222675bf524bf18f7b10f6540f0fd8"),
@@ -14,6 +16,15 @@ PACKAGES = {
     "Q8": ("0.6B · Q8量化（v0.3.1）", "v0.3.1-preview", "2b23c30f658e88ce8b3215e4ea24dacf8898ffca159a7908f61a8942e9e93720"),
     "Legacy": ("0.6B · LFM解码（历史版）", "v0.2.0-preview", "20e24b0bc7fd0e3b58e31dcb409c07102f9e0ddf33f8e70153f69073271b5f7f"),
 }
+ALT_MANIFEST_SHA256 = {
+    "S15": ("1c3c4a9295b5786406204df68eb0c1f1f45e335a5dbd1295aaff9bcb32cfe8a1",),
+    "G4": ("461970526d7ec007a9340ffa315049d09be4dcc99e69eca6a8644ab3c083a40a",),
+    "P5": ("33b78ebc0b2175288bbad738e9b3e1564ad0a33964d77bb4c34931f5ec2c7072",),
+}
+
+
+def trusted_manifest_sha256s(package):
+    return (PACKAGES[package][2], *ALT_MANIFEST_SHA256.get(package, ()))
 PACKAGE_MODEL_IDS = {
     "FourRound": "research-four-round-expanded-1235",
 }
@@ -142,7 +153,7 @@ def verify_pack(directory, package, progress=lambda text: None, cancel=None):
         raise ValueError("清单路径或大小无效")
     data = manifest.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
-    if digest != PACKAGES[package][2]:
+    if digest not in trusted_manifest_sha256s(package):
         raise ValueError("模型清单 SHA256 不匹配：请选择对应的模型版本，勿混用模型包")
     doc = json.loads(data)
     expected_model_id = PACKAGE_MODEL_IDS.get(package, "OrientLuna/OrTTS-Qwen3-LFM-0.6B")

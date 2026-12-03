@@ -19,7 +19,7 @@ if __package__ in (None, ""):
 
 from desktop.audio import Player
 from desktop.clone_preprocess import preprocess_wav_inplace
-from desktop.models import available_packages, LOCAL_ONLY_PACKAGES, P3_ONLY_PACKAGES, P5_ONLY_PACKAGES, PACKAGES, VOICE_NAMES
+from desktop.models import ALT_MANIFEST_SHA256, APP_VERSION, available_packages, LOCAL_ONLY_PACKAGES, P3_ONLY_PACKAGES, P5_ONLY_PACKAGES, PACKAGES, VOICE_NAMES
 from desktop.engine import supports_four_round
 from desktop.worker import Worker
 from desktop.download import CHANNELS
@@ -79,7 +79,7 @@ class App:
         package = config.get("package", "S15")
         package = package if isinstance(package, str) and package in self.packages else "S15"
         family = configure(root)
-        root.title(self.tr("OrTTS · 本地语音", "OrTTS · Local Speech"))
+        root.title(self.tr(f"OrTTS v{APP_VERSION} · 本地语音", f"OrTTS v{APP_VERSION} · Local Speech"))
         root.geometry("1000x820")
         root.minsize(900, 760)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -109,7 +109,7 @@ class App:
             ttk.Label(header, image=self.icon).pack(side="left", padx=(0, 14))
         heading = ttk.Frame(header)
         heading.pack(side="left")
-        self.title_label = ttk.Label(heading, text=self.tr("OrTTS 语音合成", "OrTTS Synthesis"), style="Title.TLabel")
+        self.title_label = ttk.Label(heading, text=self.tr(f"OrTTS v{APP_VERSION} 语音合成", f"OrTTS v{APP_VERSION} Synthesis"), style="Title.TLabel")
         self.title_label.pack(anchor="w")
         self.subtitle_label = ttk.Label(heading, text=self.tr("输入文字，合成语音。", "Enter text to synthesize offline."), style="Muted.TLabel")
         self.subtitle_label.pack(anchor="w", pady=(3, 0))
@@ -232,8 +232,8 @@ class App:
             return
         self.lang = "en" if self.lang == "zh" else "zh"
         self.lang_btn_var.set("中文" if self.lang == "en" else "EN")
-        self.root.title(self.tr("OrTTS · 本地语音", "OrTTS · Local Speech"))
-        self.title_label.configure(text=self.tr("OrTTS 语音合成", "OrTTS Synthesis"))
+        self.root.title(self.tr(f"OrTTS v{APP_VERSION} · 本地语音", f"OrTTS v{APP_VERSION} · Local Speech"))
+        self.title_label.configure(text=self.tr(f"OrTTS v{APP_VERSION} 语音合成", f"OrTTS v{APP_VERSION} Synthesis"))
         self.subtitle_label.configure(text=self.tr("输入文字，合成语音。", "Enter text to synthesize offline."))
         self.model_sec_label.configure(text=self.tr("模型与音色", "Model & Voice"))
         self.pkg_label.configure(text=self.tr("模型版本", "Model Tier"))
@@ -537,6 +537,15 @@ class App:
         package = self.package_key()
         if package in LOCAL_ONLY_PACKAGES:
             messagebox.showinfo("本地导入模型", f"{PACKAGES[package][0]} 为本地冻结预览包，请使用 repack.py 生成模型目录后通过「导入本地模型…」加载。")
+            return
+        if self.channel.get() in ("HF Mirror", "Hugging Face") and package not in ALT_MANIFEST_SHA256:
+            messagebox.showinfo(
+                self.tr("通道暂不支持此历史版本", "Channel Unavailable for Legacy Tier"),
+                self.tr(
+                    f"{PACKAGES[package][0]} 仅托管于 ModelScope，请先将通道切换为 ModelScope。",
+                    f"{PACKAGES[package][0]} is hosted only on ModelScope. Please switch the download channel to ModelScope.",
+                ),
+            )
             return
         if not messagebox.askyesno("下载模型", f"将通过 {self.channel.get()} 下载 {PACKAGES[package][0]}。\n完整包可能需要数 GB；当前网络是否计费未知。\n已有文件仅校验通过后复用，不覆盖旧文件。\n\n确认继续联网并选择存放目录？"):
             return

@@ -14,8 +14,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, mock, skipUnless
 
-from desktop.download import build_ssl_context, download_error, download_pack, package_lock, parse_manifest, SecureRedirect
-from desktop.models import Cancelled, PACKAGES
+from desktop.download import CHANNELS, base_url, build_ssl_context, download_error, download_pack, package_lock, parse_manifest, SecureRedirect
+from desktop.models import ALT_MANIFEST_SHA256, APP_VERSION, Cancelled, PACKAGES, trusted_manifest_sha256s, verify_pack
 from linux.audio import StreamPlayer
 
 
@@ -389,6 +389,51 @@ class DownloadTests(TestCase):
                 mock.patch("desktop.download.ssl.create_default_context", return_value="TLS_CTX") as create_ctx:
             self.assertEqual(build_ssl_context(), "TLS_CTX")
             create_ctx.assert_called_once_with(cafile="/etc/ssl/cert.pem")
+
+    def test_channels_include_hf_mirror_and_trusted_alternate_manifest_sha(self):
+        self.assertEqual(list(CHANNELS), ["ModelScope", "HF Mirror", "Hugging Face"])
+        rev = PACKAGES["S15"][1]
+        self.assertEqual(
+            base_url("S15", "HF Mirror"),
+            f"https://hf-mirror.com/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/{rev}/variants/v0.5-s15/",
+        )
+        self.assertEqual(
+            base_url("S15", "Hugging Face"),
+            f"https://huggingface.co/OrientLuna/OrTTS-Qwen3-LFM-0.6B/resolve/{rev}/variants/v0.5-s15/",
+        )
+        for pkg in ("S15", "G4", "P5"):
+            self.assertEqual(len(trusted_manifest_sha256s(pkg)), 2)
+
+        payload = b"hello"
+        bridge_doc = b'{"weights": []}'
+        voice_doc = b"\x00" * 4096
+        alt_manifest = {
+            "schema": "ortts-download-manifest-v1",
+            "model_id": "OrientLuna/OrTTS-Qwen3-LFM-0.6B",
+            "revision": PACKAGES["S15"][1],
+            "base_url": base_url("S15", "Hugging Face"),
+            "files": [
+                {"path": "native/model.gguf", "bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()},
+                {"path": "native/bridge/MANIFEST.json", "bytes": len(bridge_doc), "sha256": hashlib.sha256(bridge_doc).hexdigest()},
+                {"path": "voices/female.f32", "bytes": len(voice_doc), "sha256": hashlib.sha256(voice_doc).hexdigest()},
+            ],
+        }
+        raw = json.dumps(alt_manifest).encode("utf-8")
+        alt_sha = hashlib.sha256(raw).hexdigest()
+        with mock.patch.dict(ALT_MANIFEST_SHA256, {"S15": (alt_sha,)}):
+            self.assertEqual(parse_manifest(raw, "S15")["base_url"], alt_manifest["base_url"])
+            pack_dir = self.temp_root / "hf-pack"
+            (pack_dir / "native" / "bridge").mkdir(parents=True)
+            (pack_dir / "voices").mkdir(parents=True)
+            (pack_dir / "DOWNLOAD_MANIFEST.json").write_bytes(raw)
+            (pack_dir / "native" / "model.gguf").write_bytes(payload)
+            (pack_dir / "native" / "bridge" / "MANIFEST.json").write_bytes(bridge_doc)
+            (pack_dir / "voices" / "female.f32").write_bytes(voice_doc)
+            verified = verify_pack(pack_dir, "S15")
+            self.assertEqual(verified.manifest_sha256, alt_sha)
+        with self.assertRaises(ValueError):
+            parse_manifest(raw, "S15")
+        self.assertEqual(APP_VERSION, "0.5.1")
 
 
 class StreamTests(TestCase):
