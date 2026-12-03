@@ -223,7 +223,8 @@ class AudioAndABITests(TestCase):
 
     @skipUnless(sys.platform != "win32", "Windows uses the winsound backend")
     def test_player_does_not_use_shell(self):
-        with mock.patch("desktop.audio.subprocess.Popen") as popen:
+        with mock.patch("desktop.audio.shutil.which", return_value="/usr/bin/aplay"), \
+                mock.patch("desktop.audio.subprocess.Popen") as popen:
             player = Player()
             player.play("空 格.wav")
             self.assertIsInstance(popen.call_args.args[0], list)
