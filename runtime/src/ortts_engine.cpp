@@ -234,6 +234,7 @@ struct ortts_engine {
 struct ortts_audio {
  std::vector<float> samples;
  ortts_metrics metrics{};
+ ortts_stop_reason stop_reason = ORTTS_STOP_UNKNOWN;
 };
 
 namespace {
@@ -288,7 +289,7 @@ int capture(const audiocpp_event* event,void* user) noexcept {
 
 extern "C" {
 uint32_t ortts_abi_version(void){return ORTTS_ABI_VERSION;}
-uint32_t ortts_engine_feature_version(void){return ORTTS_AUDIOCPP_PER_REQUEST_SPEAKER ? 3u : 0u;}
+uint32_t ortts_engine_feature_version(void){return ORTTS_AUDIOCPP_PER_REQUEST_SPEAKER ? 4u : 0u;}
 size_t ortts_engine_speaker_dimension(const ortts_engine* e){return e?e->speaker_dim:0u;}
 const char* ortts_last_error(void){return error.c_str();}
 uint32_t ortts_cooperative_cancel_version(void) { return ORTTS_WITH_COOPERATIVE_CANCEL ? 1u : 0u; }
@@ -616,6 +617,18 @@ ortts_status ortts_engine_synthesize_ex(ortts_engine* e,const ortts_request* req
   if(!n||!pcm||rate!=24000||channels!=1||(e->streaming&&c.samples!=n))throw std::runtime_error("Invalid/incomplete result PCM");
   for(size_t i=0;i<n;++i)if(!std::isfinite(pcm[i]))throw std::runtime_error("Nonfinite result PCM");
   auto audio=std::make_unique<ortts_audio>();audio->samples.assign(pcm,pcm+n);
+#if ORTTS_AUDIOCPP_C0_GUARD
+  const char* reason = ortts_lc_stop_reason();
+  if (reason && std::strcmp(reason, "eos") == 0) {
+   audio->stop_reason = ORTTS_STOP_EOS;
+  } else if (reason && std::strcmp(reason, "max_tokens") == 0) {
+   audio->stop_reason = ORTTS_STOP_MAX_TOKENS;
+  } else if (reason && std::strcmp(reason, "c0_repeat_loop_stop") == 0) {
+   audio->stop_reason = ORTTS_STOP_LOOP_STOP;
+  } else {
+   audio->stop_reason = ORTTS_STOP_UNKNOWN;
+  }
+#endif
   const double wall=elapsed(api_start);
   audio->metrics=c.metrics;audio->metrics.api_ms=wall;
   audio->metrics.generation_ms=std::max(0.0,wall-c.metrics.callback_ms);
@@ -648,5 +661,7 @@ const float* ortts_audio_samples(const ortts_audio* a){return a?a->samples.data(
 size_t ortts_audio_sample_count(const ortts_audio* a){return a?a->samples.size():0;}
 int32_t ortts_audio_sample_rate(const ortts_audio* a){return a?24000:0;}
 ortts_status ortts_audio_metrics(const ortts_audio* a,ortts_metrics* out){if(!a||!out){error="Invalid audio/metrics output";return ORTTS_INVALID;}*out=a->metrics;return ORTTS_OK;}
+ortts_stop_reason ortts_audio_stop_reason(const ortts_audio* a){return a?a->stop_reason:ORTTS_STOP_UNKNOWN;}
+int32_t ortts_audio_reached_eos(const ortts_audio* a){return (a&&a->stop_reason==ORTTS_STOP_EOS)?1:0;}
 void ortts_audio_free(ortts_audio* a){delete a;}
 }

@@ -743,12 +743,13 @@ class App:
                     eff_ms = gen_ms if gen_ms and gen_ms > 0 else api_ms
                     rtf = (eff_ms / 1000.0 / seconds) if (seconds > 0 and eff_ms > 0) else 0.0
                     rtf_tag = f" · RTF {rtf:.3f}" if rtf > 0 else ""
+                    lenient_tag = "" if value.get("reached_eos", True) else self.tr("（部分语句已自动平滑收尾）", " (tail smoothed)")
                     if self.streaming:
                         self.player.finish()
                         first = value["first_pcm_ms"]
                         self.status.set(self.tr(
-                            f"语音已生成 · {seconds:.2f} 秒{rtf_tag} · 可重播或保存 WAV",
-                            f"Synthesized · {seconds:.2f}s{rtf_tag} · Ready to replay or save WAV",
+                            f"语音已生成 · {seconds:.2f} 秒{rtf_tag}{lenient_tag} · 可重播或保存 WAV",
+                            f"Synthesized · {seconds:.2f}s{rtf_tag}{lenient_tag} · Ready to replay or save WAV",
                         ))
                         timing = f"{first:.0f} ms" if first >= 0 else self.tr("未知", "unknown")
                         self.transfer.set(self.tr(
@@ -757,8 +758,8 @@ class App:
                         ))
                     else:
                         self.status.set(self.tr(
-                            f"合成完成 · {seconds:.2f} 秒{rtf_tag} · 24 kHz / 单声道 · 模型句柄复用",
-                            f"Done · {seconds:.2f}s{rtf_tag} · 24 kHz / Mono · Handle reused",
+                            f"合成完成 · {seconds:.2f} 秒{rtf_tag}{lenient_tag} · 24 kHz / 单声道 · 模型句柄复用",
+                            f"Done · {seconds:.2f}s{rtf_tag}{lenient_tag} · 24 kHz / Mono · Handle reused",
                         ))
                         self.transfer.set(self.tr(
                             f"合成耗时 {eff_ms / 1000.0:.2f}s · RTF {rtf:.3f} · 模型已常驻复用",

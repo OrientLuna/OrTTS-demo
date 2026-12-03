@@ -4,15 +4,15 @@
 //! - Speed parameter validation & legacy ignoring on own model
 //! - Segmented bilingual streaming ASR discovery
 use ortts_engine::{
-    engine_feature_version, speech, Engine, Error, ExecPolicy, SynthesizeOptions,
+    engine_feature_version, speech, Engine, Error, ExecPolicy, StopReason, SynthesizeOptions,
 };
 use std::path::Path;
 
 #[test]
 fn runtime_reports_incremental_capabilities() {
     assert!(
-        engine_feature_version() >= 3,
-        "Expected ORTTS_AUDIOCPP_PER_REQUEST_SPEAKER=1 (v1.3+)"
+        engine_feature_version() >= 4,
+        "Expected v1.4+ runtime with lenient non-EOS stop reason support"
     );
     if speech::abi_version() > 0 {
         let caps = speech::runtime_capabilities();
@@ -80,6 +80,8 @@ fn real_own_model_hot_speaker_switch_and_speed() {
         )
         .unwrap();
     assert!(!a_female.pcm.is_empty());
+    assert!(a_female.reached_eos());
+    assert_eq!(a_female.stop_reason, StopReason::Eos);
 
     // 2. Per-request male path hot switch on the SAME engine instance
     let a_male_path = engine
@@ -168,4 +170,28 @@ fn real_own_model_hot_speaker_switch_and_speed() {
         let _ = std::fs::remove_file(&cloned_f32);
         engine.set_speaker_vector(&female_vec).unwrap();
     }
+}
+
+#[test]
+fn real_own_model_lenient_non_eos_and_handle_recovery() {
+    let Some(root_os) = std::env::var_os("ORTTS_TEST_OWN_MODEL") else {
+        return;
+    };
+    let root = Path::new(&root_os);
+    let manifest_sha = std::env::var("ORTTS_TEST_OWN_MANIFEST_SHA")
+        .unwrap_or_else(|_| "78954b071cabd84e126a9a5e27ad5903cd10e574ae0509da5d7254e5023e2fd4".into());
+    let mut engine = Engine::new(root.to_str().unwrap(), "P3", None, &manifest_sha, 4, true).unwrap();
+
+    let non_eos = engine
+        .synthesize("明早八点十分，请把那份蓝色文件夹送到三楼会议室。", 42, 15)
+        .unwrap();
+    assert!(!non_eos.reached_eos());
+    assert_eq!(non_eos.stop_reason, StopReason::MaxTokens);
+    assert_eq!(non_eos.pcm.len(), 14 * 1920);
+    assert_eq!(non_eos.pcm.last(), Some(&0.0));
+
+    let recovered = engine.synthesize("你好。", 42, 128).unwrap();
+    assert!(recovered.reached_eos());
+    assert_eq!(recovered.stop_reason, StopReason::Eos);
+    assert!(!recovered.pcm.is_empty());
 }

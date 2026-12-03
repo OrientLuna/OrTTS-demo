@@ -280,7 +280,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
      :synthesizeChunked(root,v,speakerArg,chunks,stream,player,out,operation,ref,refText,icl,true);
    player.drain();if(operation.cancelled.get())throw new PlaybackCancelled();report.put("playback",player.metrics());
   }catch(Exception ex){if(operation.cancelled.get())throw new PlaybackCancelled();throw ex;}finally{operation.player=null;if(activePlayback==operation)activePlayback=null;ui.post(()->{if(activePlayback==null)stopPlaybackButton.setEnabled(false);});}
-  Files.write(new File(out,"report.json").toPath(),report.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));latest=new File(out,"sample.wav");getSharedPreferences("speech",MODE_PRIVATE).edit().putString("last_tts_audio",latest.getPath()).apply();message(String.format(Locale.ROOT,"合成完成 · %.2f 秒音频\n生成 RTF %.3f%s",report.getDouble("audio_s"),report.optDouble("generation_RTF",report.getDouble("RTF")),stream?String.format(Locale.ROOT," · 首块 %.0f ms",report.getDouble("first_pcm_ms")):""));if(!report.getString("EOS").equals("eos"))throw new IOException(NON_EOS_USER_MESSAGE);
+  Files.write(new File(out,"report.json").toPath(),report.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));latest=new File(out,"sample.wav");getSharedPreferences("speech",MODE_PRIVATE).edit().putString("last_tts_audio",latest.getPath()).apply();String lenientTag="eos".equals(report.optString("EOS"))?"":"（部分语句已自动平滑收尾）";message(String.format(Locale.ROOT,"合成完成 · %.2f 秒音频%s\n生成 RTF %.3f%s",report.getDouble("audio_s"),lenientTag,report.optDouble("generation_RTF",report.getDouble("RTF")),stream?String.format(Locale.ROOT," · 首块 %.0f ms",report.getDouble("first_pcm_ms")):""));
  }
  private static final long[] RECOVERY_SEEDS={20261029L,20262038L,20263058L};
  private static final String NON_EOS_USER_MESSAGE="该句语音生成未正常结束（可能因句子过长或模型偶发重复），建议微调标点或拆短后重试。";
@@ -296,12 +296,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  private JSONObject runSingleChunkWithRecovery(File root,String variantName,String speakerArg,String piece,boolean stream,StreamingPlayer player,File out,PlaybackTask operation,String ref,String refText,boolean icl)throws Exception{
   String acousticId=ModelManager.acousticIdentity(root);
   Exception lastNonEos=null;
+  JSONObject bestLenient=null;
   for(long seed:RECOVERY_SEEDS){
    if(operation.cancelled.get())throw new PlaybackCancelled();
    try{
     JSONObject part=new JSONObject(callNativeRun(root,variantName,speakerArg,piece,seed,stream,player,out,acousticId,ref,refText,icl));
-    if("eos".equals(part.optString("EOS")))return part;
-    lastNonEos=new IOException(NON_EOS_USER_MESSAGE);
+    if("eos".equals(part.optString("EOS"))||stream)return part;
+    if(bestLenient==null)bestLenient=part;
    }catch(Exception ex){
     if(operation.cancelled.get()||!isNonEosError(ex.getMessage()))throw ex;
     lastNonEos=ex;
@@ -309,8 +310,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
   }
   if(piece.length()>30){
    List<String> sub=TextChunker.split(piece,Math.max(20,piece.length()/2));
-   if(sub.size()>=2)return synthesizeChunked(root,variantName,speakerArg,sub,stream,player,out,operation,ref,refText,icl,false);
+   if(sub.size()>=2){
+    try{
+     JSONObject subMerged=synthesizeChunked(root,variantName,speakerArg,sub,stream,player,out,operation,ref,refText,icl,false);
+     if("eos".equals(subMerged.optString("EOS"))||bestLenient==null)return subMerged;
+     return bestLenient;
+    }catch(Exception ex){
+     if(operation.cancelled.get()||!isNonEosError(ex.getMessage()))throw ex;
+     lastNonEos=ex;
+    }
+   }
   }
+  if(bestLenient!=null)return bestLenient;
   throw lastNonEos instanceof IOException?(IOException)lastNonEos:new IOException(NON_EOS_USER_MESSAGE,lastNonEos);
  }
  private JSONObject synthesizeChunked(File root,String variantName,String speakerArg,List<String> chunks,boolean stream,StreamingPlayer player,File out,PlaybackTask operation,String ref,String refText,boolean icl,boolean allowSubSplit)throws Exception{
@@ -335,13 +346,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
     }
     String piece=chunks.get(idx);
     JSONObject resolvedPart=null;File resolvedDir=null;Exception lastNonEos=null;
+    JSONObject bestLenientPart=null;File bestLenientDir=null;
     for(int s=0;s<seedLimit;s++){
      if(operation.cancelled.get())throw new PlaybackCancelled();
      File chunkDir=new File(out,"chunk-"+(nextDirIndex++));chunkDir.mkdirs();chunkDirs.add(chunkDir);
      try{
       JSONObject part=new JSONObject(callNativeRun(root,variantName,speakerArg,piece,RECOVERY_SEEDS[s],stream,player,chunkDir,acousticId,ref,refText,icl));
-      if("eos".equals(part.optString("EOS"))){resolvedPart=part;resolvedDir=chunkDir;break;}
-      lastNonEos=new IOException(NON_EOS_USER_MESSAGE);
+      if("eos".equals(part.optString("EOS"))||stream){resolvedPart=part;resolvedDir=chunkDir;break;}
+      if(bestLenientPart==null){bestLenientPart=part;bestLenientDir=chunkDir;}
      }catch(Exception ex){
       if(operation.cancelled.get()||!isNonEosError(ex.getMessage()))throw ex;
       lastNonEos=ex;
@@ -350,11 +362,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
     if(resolvedPart==null&&allowSubSplit&&piece.length()>30){
      List<String> sub=TextChunker.split(piece,Math.max(20,piece.length()/2));
      if(sub.size()>=2){
-      JSONObject subMerged=synthesizeChunked(root,variantName,speakerArg,sub,stream,player,new File(out,"sub-"+idx),operation,ref,refText,icl,false);
       File subDir=new File(out,"sub-"+idx);chunkDirs.add(subDir);
-      resolvedPart=subMerged;resolvedDir=subDir;
+      try{
+       JSONObject subMerged=synthesizeChunked(root,variantName,speakerArg,sub,stream,player,subDir,operation,ref,refText,icl,false);
+       if("eos".equals(subMerged.optString("EOS"))||bestLenientPart==null){
+        resolvedPart=subMerged;resolvedDir=subDir;
+       }
+      }catch(Exception ex){
+       if(operation.cancelled.get()||!isNonEosError(ex.getMessage()))throw ex;
+       lastNonEos=ex;
+      }
      }
     }
+    if(resolvedPart==null&&bestLenientPart!=null){resolvedPart=bestLenientPart;resolvedDir=bestLenientDir;}
     if(resolvedPart==null)throw new IOException(NON_EOS_USER_MESSAGE,lastNonEos);
     lastReport=resolvedPart;
     allEos=allEos&&"eos".equals(resolvedPart.optString("EOS"));

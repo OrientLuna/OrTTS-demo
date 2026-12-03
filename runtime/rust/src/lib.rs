@@ -134,9 +134,35 @@ impl<'a> SynthesizeOptions<'a> {
     }
 }
 
-/// Additive feature capability version for `ortts_engine_*` (`0`: legacy v1, `1`: v1.1 speaker/speed, `2`: v1.2 language routing & c0 guard, `3`: v1.3 voice cloning & .f32 export).
+/// Additive feature capability version for `ortts_engine_*` (`0`: legacy v1, `1`: v1.1 speaker/speed, `2`: v1.2 language routing & c0 guard, `3`: v1.3 voice cloning & .f32 export, `4`: v1.4 lenient non-EOS tail fade-out & audio stop reason).
 pub fn engine_feature_version() -> u32 {
     cancellation::api().feature_version
+}
+
+/// Stop reason reported by the native engine for a completed synthesis result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(i32)]
+pub enum StopReason {
+    #[default]
+    Unknown = 0,
+    Eos = 1,
+    MaxTokens = 2,
+    LoopStop = 3,
+}
+
+impl StopReason {
+    pub const fn from_raw(raw: i32) -> Self {
+        match raw {
+            1 => Self::Eos,
+            2 => Self::MaxTokens,
+            3 => Self::LoopStop,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub const fn reached_eos(self) -> bool {
+        matches!(self, Self::Eos)
+    }
 }
 #[derive(Clone, Copy, Debug, Default)]
 #[repr(C)]
@@ -438,6 +464,12 @@ pub struct Audio {
     pub pcm: Vec<f32>,
     pub sample_rate: i32,
     pub metrics: Metrics,
+    pub stop_reason: StopReason,
+}
+impl Audio {
+    pub const fn reached_eos(&self) -> bool {
+        self.stop_reason.reached_eos()
+    }
 }
 /// Own on a dedicated worker. Deliberately neither Send nor Sync; handles are
 /// serialized by this prototype and must never be freed from a PCM callback.
@@ -1071,6 +1103,17 @@ impl Engine {
         if !pcm.iter().all(|v| v.is_finite()) {
             return Err(Error::InvalidAudio);
         }
+        let stop_reason = if let Some(stop_fn) = api.audio_stop_reason {
+            StopReason::from_raw(unsafe { stop_fn(out.0) })
+        } else if let Some(eos_fn) = api.audio_reached_eos {
+            if unsafe { eos_fn(out.0) } != 0 {
+                StopReason::Eos
+            } else {
+                StopReason::Unknown
+            }
+        } else {
+            StopReason::Eos
+        };
         if let Some(op) = args.operation {
             op.complete()?;
         }
@@ -1078,6 +1121,7 @@ impl Engine {
             pcm,
             sample_rate,
             metrics,
+            stop_reason,
         })
     }
     fn run_raw(
@@ -1675,5 +1719,34 @@ mod tests {
         assert!(catalog::check_schedule_support("four_round", 2).is_ok());
         assert!(catalog::check_schedule_support("serial", 0).is_ok());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stop_reason_mapping_and_audio_reached_eos() {
+        assert_eq!(StopReason::from_raw(0), StopReason::Unknown);
+        assert_eq!(StopReason::from_raw(1), StopReason::Eos);
+        assert_eq!(StopReason::from_raw(2), StopReason::MaxTokens);
+        assert_eq!(StopReason::from_raw(3), StopReason::LoopStop);
+        assert_eq!(StopReason::from_raw(99), StopReason::Unknown);
+        assert!(StopReason::Eos.reached_eos());
+        assert!(!StopReason::MaxTokens.reached_eos());
+        assert!(!StopReason::LoopStop.reached_eos());
+        assert!(!StopReason::Unknown.reached_eos());
+
+        let eos_audio = Audio {
+            pcm: vec![0.0; 4],
+            sample_rate: 24000,
+            metrics: Metrics::default(),
+            stop_reason: StopReason::Eos,
+        };
+        assert!(eos_audio.reached_eos());
+
+        let non_eos_audio = Audio {
+            pcm: vec![0.0; 4],
+            sample_rate: 24000,
+            metrics: Metrics::default(),
+            stop_reason: StopReason::MaxTokens,
+        };
+        assert!(!non_eos_audio.reached_eos());
     }
 }

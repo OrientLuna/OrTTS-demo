@@ -83,6 +83,8 @@ pub(crate) type CloneSpeakerWavExFn = unsafe extern "C" fn(
     i32,
     *const RawExecPolicy,
 ) -> i32;
+pub(crate) type AudioStopReasonFn = unsafe extern "C" fn(*const c_void) -> i32;
+pub(crate) type AudioReachedEosFn = unsafe extern "C" fn(*const c_void) -> i32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CancelMode {
@@ -130,6 +132,8 @@ pub(crate) struct Api {
     pub(crate) clone_speaker_ex: Option<CloneSpeakerExFn>,
     pub(crate) clone_speaker_wav: Option<CloneSpeakerWavFn>,
     pub(crate) clone_speaker_wav_ex: Option<CloneSpeakerWavExFn>,
+    pub(crate) audio_stop_reason: Option<AudioStopReasonFn>,
+    pub(crate) audio_reached_eos: Option<AudioReachedEosFn>,
 }
 
 impl Api {
@@ -298,6 +302,10 @@ fn discover() -> Api {
             "ortts_engine_clone_speaker_wav_ex",
             CloneSpeakerWavExFn
         );
+        let audio_stop_reason =
+            resolve_symbol!(image, "ortts_audio_stop_reason", AudioStopReasonFn);
+        let audio_reached_eos =
+            resolve_symbol!(image, "ortts_audio_reached_eos", AudioReachedEosFn);
         let new = resolve_symbol!(image, "ortts_cancel_token_create", CreateToken);
         let request = resolve_symbol!(image, "ortts_cancel_token_request", TokenFn);
         let free = resolve_symbol!(image, "ortts_cancel_token_free", TokenFn);
@@ -327,6 +335,8 @@ fn discover() -> Api {
                 clone_speaker_ex,
                 clone_speaker_wav,
                 clone_speaker_wav_ex,
+                audio_stop_reason,
+                audio_reached_eos,
             }
         } else {
             Api {
@@ -342,6 +352,8 @@ fn discover() -> Api {
                 clone_speaker_ex,
                 clone_speaker_wav,
                 clone_speaker_wav_ex,
+                audio_stop_reason,
+                audio_reached_eos,
                 ..Api::default()
             }
         }

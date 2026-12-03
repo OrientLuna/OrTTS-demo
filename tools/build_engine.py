@@ -157,7 +157,7 @@ def main():
             "schema": "ortts-prebuilt-runtime-v1",
             "engine_version": "0.5.1",
             "abi_version": 1,
-            "engine_feature_version": 3,
+            "engine_feature_version": 4,
             "speech_abi_version": 0,
             "asr_stream_abi_version": 0,
             "parallel_inference_version": 0,

@@ -27,6 +27,8 @@ _ortts_audio_samples
 _ortts_audio_sample_count
 _ortts_audio_sample_rate
 _ortts_audio_metrics
+_ortts_audio_stop_reason
+_ortts_audio_reached_eos
 _ortts_audio_free
 _ortts_speech_abi_version
 _ortts_parallel_inference_version

@@ -22,6 +22,11 @@ static uint32_t OrTTSDemoEngineFeatureVersion(void) {
     uint32_t (*fn)(void) = dlsym(RTLD_DEFAULT, "ortts_engine_feature_version");
     return fn ? fn() : 0u;
 }
+static BOOL OrTTSAudioReachedEOS(const ortts_audio *audio) {
+    if (!audio) return YES;
+    int32_t (*fn)(const ortts_audio *) = dlsym(RTLD_DEFAULT, "ortts_audio_reached_eos");
+    return fn ? (fn(audio) != 0) : YES;
+}
 static NSString *OrTTSDemoSchedule(NSDictionary *ownModel, NSDictionary *manifest) {
     NSDictionary *runtime = [manifest[@"runtime"] isKindOfClass:NSDictionary.class] ? manifest[@"runtime"] : nil;
     NSDictionary *pred = [runtime[@"predictor"] isKindOfClass:NSDictionary.class] ? runtime[@"predictor"] : nil;
@@ -850,7 +855,7 @@ static BOOL OrTTSIsNonEOSError(NSString *msg) {
         || [msg containsString:@"LoopStop/max_tokens"]
         || [msg containsString:@"max_tokens/LoopStop"];
 }
-static int OrTTSSynthesizeChunkWithRecovery(Demo *self, ortts_engine *engine, NSString *piece, BOOL allowSplit, NSMutableData *combinedPCM, double *totalApiMs, int32_t *sampleRate, NSError *__autoreleasing *playbackErrorPtr, NSString *__autoreleasing *errMsgPtr) {
+static int OrTTSSynthesizeChunkWithRecovery(Demo *self, ortts_engine *engine, NSString *piece, BOOL allowSplit, NSMutableData *combinedPCM, double *totalApiMs, int32_t *sampleRate, BOOL *allReachedEOSPtr, NSError *__autoreleasing *playbackErrorPtr, NSString *__autoreleasing *errMsgPtr) {
     static const NSUInteger kPauseSamples = 2880;
     static const uint64_t kSeeds[3] = {20261029, 20262038, 20263058};
     NSUInteger seedCount = allowSplit ? 3 : 2;
@@ -863,6 +868,9 @@ static int OrTTSSynthesizeChunkWithRecovery(Demo *self, ortts_engine *engine, NS
         ortts_request r = {sizeof(r), piece.UTF8String, kSeeds[s], 513};
         status = ortts_engine_synthesize(engine, &r, StreamPCM, (__bridge void *)self, &chunkAudio);
         if (!status && !self.cancelled && !*playbackErrorPtr) {
+            if (!OrTTSAudioReachedEOS(chunkAudio) && allReachedEOSPtr) {
+                *allReachedEOSPtr = NO;
+            }
             ortts_metrics metrics; ortts_audio_metrics(chunkAudio, &metrics);
             *totalApiMs += metrics.api_ms;
             *sampleRate = ortts_audio_sample_rate(chunkAudio);
@@ -891,7 +899,7 @@ static int OrTTSSynthesizeChunkWithRecovery(Demo *self, ortts_engine *engine, NS
                     [combinedPCM appendData:silence];
                     StreamPCM((__bridge void *)self, silence.bytes, kPauseSamples, *sampleRate);
                 }
-                int subStatus = OrTTSSynthesizeChunkWithRecovery(self, engine, subChunks[j], NO, combinedPCM, totalApiMs, sampleRate, playbackErrorPtr, errMsgPtr);
+                int subStatus = OrTTSSynthesizeChunkWithRecovery(self, engine, subChunks[j], NO, combinedPCM, totalApiMs, sampleRate, allReachedEOSPtr, playbackErrorPtr, errMsgPtr);
                 if (subStatus) return subStatus;
             }
             return ORTTS_OK;
@@ -942,6 +950,7 @@ static int OrTTSSynthesizeChunkWithRecovery(Demo *self, ortts_engine *engine, NS
         NSArray<NSString *> *chunks=OrTTSSplitTextChunks(text,90);
         NSMutableData *combinedPCM=[NSMutableData new];
         double totalApiMs=0; int32_t sampleRate=24000;
+        BOOL allReachedEOS=YES;
         static const NSUInteger kPauseSamples=2880;
         NSString *errMsg=nil;
         for (NSUInteger idx=0; idx<chunks.count; idx++) {
@@ -951,7 +960,7 @@ static int OrTTSSynthesizeChunkWithRecovery(Demo *self, ortts_engine *engine, NS
                 [combinedPCM appendData:silence];
                 StreamPCM((__bridge void *)self,silence.bytes,kPauseSamples,sampleRate);
             }
-            status=OrTTSSynthesizeChunkWithRecovery(self, engine, chunks[idx], YES, combinedPCM, &totalApiMs, &sampleRate, &playbackError, &errMsg);
+            status=OrTTSSynthesizeChunkWithRecovery(self, engine, chunks[idx], YES, combinedPCM, &totalApiMs, &sampleRate, &allReachedEOS, &playbackError, &errMsg);
             if (status || self.cancelled || playbackError) break;
         }
         NSString *message=playbackError ? playbackError.localizedDescription : status ? (status==ORTTS_CANCELLED ? @"合成已停止":(errMsg ?: [NSString stringWithUTF8String:ortts_last_error()])):nil;
@@ -962,7 +971,7 @@ static int OrTTSSynthesizeChunkWithRecovery(Demo *self, ortts_engine *engine, NS
             if (totalFrames) memcpy(buffer.floatChannelData[0],combinedPCM.bytes,combinedPCM.length);
             NSError *error=nil; AVAudioFile *file=[[AVAudioFile alloc] initForWriting:[Documents() URLByAppendingPathComponent:@"ortts-output.caf"] settings:format.settings error:&error];
             if (!file || ![file writeFromBuffer:buffer error:&error]) message=error.localizedDescription ?: @"保存音频失败";
-            else { [NSUserDefaults.standardUserDefaults setObject:@"ortts-output.caf" forKey:@"ortts.lastTts"]; double seconds=buffer.frameLength/format.sampleRate; message=[NSString stringWithFormat:OrTTSText(@"完成 · 音频 %.2fs · 合成 %.2fs · RTF %.2f",@"Done · Audio %.2fs · Synth %.2fs · RTF %.2f"),seconds,totalApiMs/1000,seconds>0?totalApiMs/1000/seconds:0]; }
+            else { [NSUserDefaults.standardUserDefaults setObject:@"ortts-output.caf" forKey:@"ortts.lastTts"]; double seconds=buffer.frameLength/format.sampleRate; NSString *lenientTag=allReachedEOS ? @"" : OrTTSText(@"（部分语句已自动平滑收尾）", @" (tail smoothed)"); message=[NSString stringWithFormat:OrTTSText(@"完成 · 音频 %.2fs%@ · 合成 %.2fs · RTF %.2f",@"Done · Audio %.2fs%@ · Synth %.2fs · RTF %.2f"),seconds,lenientTag,totalApiMs/1000,seconds>0?totalApiMs/1000/seconds:0]; }
         }
         BOOL play=!status && !self.cancelled && ([message hasPrefix:@"完成"] || [message hasPrefix:@"Done"]);
         if (self.cancelled) message=@"合成已停止";
@@ -984,7 +993,7 @@ static int OrTTSSynthesizeChunkWithRecovery(Demo *self, ortts_engine *engine, NS
             struct rusage cpuBefore={0},cpuAfter={0};getrusage(RUSAGE_SELF,&cpuBefore);fprintf(stderr,"ORTTS_BENCHMARK_BEGIN %lu\n",(unsigned long)i);ortts_request request={sizeof(request),text.UTF8String,20261029,513};ortts_audio*audio=NULL;status=ortts_engine_synthesize(engine,&request,BenchmarkPCM,(__bridge void*)self,&audio);
             if(status){failure=[NSString stringWithUTF8String:ortts_last_error()];ortts_audio_free(audio);break;}
             ortts_metrics metrics={0};ortts_audio_metrics(audio,&metrics);getrusage(RUSAGE_SELF,&cpuAfter);double cpuMs=(cpuAfter.ru_utime.tv_sec-cpuBefore.ru_utime.tv_sec+cpuAfter.ru_stime.tv_sec-cpuBefore.ru_stime.tv_sec)*1000.0+(cpuAfter.ru_utime.tv_usec-cpuBefore.ru_utime.tv_usec+cpuAfter.ru_stime.tv_usec-cpuBefore.ru_stime.tv_usec)/1000.0;fprintf(stderr,"ORTTS_BENCHMARK_END %lu api_ms=%.6f\n",(unsigned long)i,metrics.api_ms);double seconds=(double)ortts_audio_sample_count(audio)/ortts_audio_sample_rate(audio);
-            [runs addObject:@{@"engine_reused":@(i>0),@"ok":@YES,@"api_ms":@(metrics.api_ms),@"audio_s":@(seconds),@"sample_rate":@(ortts_audio_sample_rate(audio)),@"thermal_state":@(NSProcessInfo.processInfo.thermalState),@"low_power_mode":@(NSProcessInfo.processInfo.lowPowerModeEnabled),@"process_cpu_ms":@(cpuMs)}];
+            [runs addObject:@{@"engine_reused":@(i>0),@"ok":@YES,@"api_ms":@(metrics.api_ms),@"audio_s":@(seconds),@"sample_rate":@(ortts_audio_sample_rate(audio)),@"reached_eos":@(OrTTSAudioReachedEOS(audio)),@"thermal_state":@(NSProcessInfo.processInfo.thermalState),@"low_power_mode":@(NSProcessInfo.processInfo.lowPowerModeEnabled),@"process_cpu_ms":@(cpuMs)}];
             if(i+1==count){AVAudioFormat*format=[[AVAudioFormat alloc]initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:ortts_audio_sample_rate(audio) channels:1 interleaved:NO];AVAudioPCMBuffer*buffer=[[AVAudioPCMBuffer alloc]initWithPCMFormat:format frameCapacity:(AVAudioFrameCount)ortts_audio_sample_count(audio)];buffer.frameLength=buffer.frameCapacity;memcpy(buffer.floatChannelData[0],ortts_audio_samples(audio),buffer.frameLength*sizeof(float));NSError*error=nil;AVAudioFile*file=[[AVAudioFile alloc]initForWriting:[Documents() URLByAppendingPathComponent:@"own-benchmark.caf"] settings:format.settings error:&error];if(!file||![file writeFromBuffer:buffer error:&error]){status=ORTTS_RUNTIME_ERROR;failure=error.localizedDescription;}}
             ortts_audio_free(audio);
         }}

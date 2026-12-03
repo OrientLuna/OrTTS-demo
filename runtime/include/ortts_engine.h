@@ -17,6 +17,12 @@ typedef struct ortts_cancel_token ortts_cancel_token;
 typedef enum ortts_status {
  ORTTS_OK=0, ORTTS_INVALID=1, ORTTS_RUNTIME_ERROR=2, ORTTS_BUSY=3, ORTTS_CANCELLED=4
 } ortts_status;
+typedef enum ortts_stop_reason {
+ ORTTS_STOP_UNKNOWN=0,
+ ORTTS_STOP_EOS=1,
+ ORTTS_STOP_MAX_TOKENS=2,
+ ORTTS_STOP_LOOP_STOP=3
+} ortts_stop_reason;
 typedef struct ortts_config {
  uint32_t struct_size;
  const char *asset_root; /* Installed native pack; caller verifies its download manifest. */
@@ -97,7 +103,7 @@ typedef int (*ortts_pcm_callback)(void *user, const float *pcm, size_t samples, 
 ORTTS_API uint32_t ortts_abi_version(void);
 ORTTS_API const char *ortts_last_error(void); /* Borrowed, thread-local. */
 ORTTS_API ortts_status ortts_engine_create(const ortts_config*, ortts_engine**);
-/* Additive capability version for incremental features (3: v1.3 voice cloning + .f32 export; 2: v1.2 language routing + c0 plateau guard; 1: v1.1 per-request speaker switching & speed). */
+/* Additive capability version for incremental features (4: v1.4 lenient non-EOS tail fade-out + audio stop reason; 3: v1.3 voice cloning + .f32 export; 2: v1.2 language routing + c0 plateau guard; 1: v1.1 per-request speaker switching & speed). */
 ORTTS_API uint32_t ortts_engine_feature_version(void);
 ORTTS_API size_t ortts_engine_speaker_dimension(const ortts_engine*);
 /* Lightweight hot speaker switching without reloading weights (uses ExecPolicy handle lock).
@@ -140,6 +146,8 @@ ORTTS_API const float *ortts_audio_samples(const ortts_audio*);
 ORTTS_API size_t ortts_audio_sample_count(const ortts_audio*);
 ORTTS_API int32_t ortts_audio_sample_rate(const ortts_audio*);
 ORTTS_API ortts_status ortts_audio_metrics(const ortts_audio*, ortts_metrics*);
+ORTTS_API ortts_stop_reason ortts_audio_stop_reason(const ortts_audio*);
+ORTTS_API int32_t ortts_audio_reached_eos(const ortts_audio*);
 ORTTS_API void ortts_audio_free(ortts_audio*);
 #ifdef __cplusplus
 }

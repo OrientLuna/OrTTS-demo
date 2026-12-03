@@ -565,6 +565,73 @@ class DownloadTests(TestCase):
             engine.synthesize("普通错误不重试。", threading.Event())
         self.assertEqual(attempts, [DEFAULT_SYNTH_SEEDS[0]])
 
+    def test_engine_lenient_non_eos_streaming_and_offline_fallback(self):
+        engine = object.__new__(Engine)
+        engine.handle = object()
+        engine._owner = lambda: None
+
+        # 1) Streaming lenient non-EOS returns immediately without duplicate playback.
+        calls = []
+        streamed = []
+
+        def stream_lenient(text, cancel, max_tokens=513, pcm_sink=None, seed=42):
+            calls.append(seed)
+            part = struct.pack("<2f", 0.25, 0.0)
+            if pcm_sink is not None:
+                pcm_sink(part, 24000)
+            return Audio(part, 24000, 40.0, 12.0, 1, 35.0, stop_reason="max_tokens", reached_eos=False)
+
+        engine._synthesize_once = stream_lenient
+        res = engine.synthesize("流式宽容收尾测试。", threading.Event(), pcm_sink=lambda b, r: streamed.append((len(b), r)))
+        self.assertEqual(calls, [DEFAULT_SYNTH_SEEDS[0]])
+        self.assertEqual(len(streamed), 1)
+        self.assertFalse(res.reached_eos)
+        self.assertEqual(res.stop_reason, "max_tokens")
+
+        # 2) Offline lenient non-EOS retries shifted seed and upgrades if a later seed reaches EOS.
+        calls.clear()
+
+        def offline_recovers_on_second_seed(text, cancel, max_tokens=513, pcm_sink=None, seed=42):
+            calls.append(seed)
+            if seed == DEFAULT_SYNTH_SEEDS[0]:
+                return Audio(struct.pack("<2f", 0.1, 0.0), 24000, 40.0, -1.0, 0, 35.0, stop_reason="max_tokens", reached_eos=False)
+            return Audio(struct.pack("<2f", 0.2, 0.3), 24000, 30.0, -1.0, 0, 25.0, stop_reason="eos", reached_eos=True)
+
+        engine._synthesize_once = offline_recovers_on_second_seed
+        res = engine.synthesize("离线换种子恢复。", threading.Event())
+        self.assertEqual(calls, list(DEFAULT_SYNTH_SEEDS[:2]))
+        self.assertTrue(res.reached_eos)
+        self.assertEqual(res.stop_reason, "eos")
+
+        # 3) Offline lenient non-EOS falls back to smoothed lenient audio instead of raising if none reaches EOS.
+        calls.clear()
+
+        def offline_always_lenient(text, cancel, max_tokens=513, pcm_sink=None, seed=42):
+            calls.append(seed)
+            return Audio(struct.pack("<2f", 0.15, 0.0), 24000, 25.0, -1.0, 0, 20.0, stop_reason="loop_stop", reached_eos=False)
+
+        engine._synthesize_once = offline_always_lenient
+        res = engine.synthesize("短句始终宽容结束。", threading.Event())
+        self.assertEqual(calls, list(DEFAULT_SYNTH_SEEDS))
+        self.assertFalse(res.reached_eos)
+        self.assertEqual(res.stop_reason, "loop_stop")
+
+        # 4) Multi-chunk merge marks reached_eos=False when any chunk is lenient non-EOS.
+        chunk_idx = {"n": 0}
+
+        def mixed_chunks(text, cancel, max_tokens=513, pcm_sink=None, seed=42):
+            idx = chunk_idx["n"]
+            chunk_idx["n"] += 1
+            if idx == 1:
+                return Audio(struct.pack("<2f", 0.2, 0.0), 24000, 20.0, 5.0, 1, 15.0, stop_reason="max_tokens", reached_eos=False)
+            return Audio(struct.pack("<2f", 0.2, 0.2), 24000, 20.0, 5.0, 1, 15.0, stop_reason="eos", reached_eos=True)
+
+        engine._synthesize_once = mixed_chunks
+        long_text = "第一句正常结束。" + ("第二句故意拖长到下一分段去测试合并标记。" * 6)
+        merged = engine.synthesize(long_text, threading.Event(), pcm_sink=lambda b, r: None)
+        self.assertFalse(merged.reached_eos)
+        self.assertEqual(merged.stop_reason, "max_tokens")
+
 
 class StreamTests(TestCase):
     @skipUnless(sys.platform.startswith("linux") and shutil.which("aplay"), "requires Linux alsa-utils")

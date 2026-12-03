@@ -18,6 +18,12 @@ NON_EOS_ERROR_MARKERS = (
     "max_tokens/LoopStop",
 )
 NON_EOS_USER_MESSAGE = "该句语音生成未正常结束（可能因句子过长或模型偶发重复），建议微调标点或拆短后重试。"
+STOP_REASON_NAMES = {
+    0: "unknown",
+    1: "eos",
+    2: "max_tokens",
+    3: "loop_stop",
+}
 
 
 def is_non_eos_error(exc_or_msg):
@@ -100,6 +106,8 @@ class Audio:
     first_pcm_ms: float = -1
     chunks: int = 0
     generation_ms: float = -1
+    stop_reason: str = "eos"
+    reached_eos: bool = True
 
 
 class Engine:
@@ -161,6 +169,14 @@ class Engine:
             for name, (args, result) in optional_clone.items():
                 fn = getattr(self.lib, name)
                 fn.argtypes, fn.restype = args, result
+        self.has_stop_reason = hasattr(self.lib, "ortts_audio_stop_reason")
+        if self.has_stop_reason:
+            self.lib.ortts_audio_stop_reason.argtypes = [C.c_void_p]
+            self.lib.ortts_audio_stop_reason.restype = C.c_int
+        self.has_reached_eos = hasattr(self.lib, "ortts_audio_reached_eos")
+        if self.has_reached_eos:
+            self.lib.ortts_audio_reached_eos.argtypes = [C.c_void_p]
+            self.lib.ortts_audio_reached_eos.restype = C.c_int32
 
     def _owner(self):
         if threading.get_ident() != self.owner:
@@ -273,15 +289,24 @@ class Engine:
                 raise RuntimeError("运行时返回无效音频")
             metrics = Metrics()
             self._check(self.lib.ortts_audio_metrics(result, C.byref(metrics)))
+            stop_reason = "eos"
+            if getattr(self, "has_stop_reason", False):
+                stop_reason = STOP_REASON_NAMES.get(int(self.lib.ortts_audio_stop_reason(result)), "unknown")
+            reached_eos = (
+                bool(self.lib.ortts_audio_reached_eos(result))
+                if getattr(self, "has_reached_eos", False)
+                else (stop_reason == "eos")
+            )
             return Audio(C.string_at(ptr, count * C.sizeof(C.c_float)), rate, metrics.api_ms,
-                         metrics.first_pcm_ms, metrics.chunks, metrics.generation_ms)
+                         metrics.first_pcm_ms, metrics.chunks, metrics.generation_ms,
+                         stop_reason, reached_eos)
         finally:
             if result:
                 self.lib.ortts_audio_free(result)
 
     def _merge_chunks(self, items, synth_fn, cancel, pcm_sink=None):
         pause_bytes = b"\x00" * (CHUNK_PAUSE_SAMPLES * C.sizeof(C.c_float))
-        pcm_parts, gen_times = [], []
+        pcm_parts, gen_times, parts = [], [], []
         total_api_ms, total_chunks, first_pcm_ms = 0.0, 0, -1.0
         for idx, item in enumerate(items):
             if cancel.is_set():
@@ -291,6 +316,7 @@ class Engine:
                 if pcm_sink is not None:
                     pcm_sink(pause_bytes, 24000)
             part = synth_fn(item)
+            parts.append(part)
             pcm_parts.append(part.f32)
             total_api_ms += part.api_ms
             total_chunks += part.chunks
@@ -298,31 +324,53 @@ class Engine:
                 first_pcm_ms = part.first_pcm_ms
             gen_times.append(part.generation_ms)
         total_gen_ms = sum(gen_times) if all(g >= 0 for g in gen_times) else -1.0
-        return Audio(b"".join(pcm_parts), 24000, total_api_ms, first_pcm_ms, total_chunks, total_gen_ms)
+        reached_eos = all(getattr(part, "reached_eos", True) for part in parts)
+        stop_reason = "eos" if reached_eos else next(
+            (getattr(part, "stop_reason", "unknown") for part in parts if not getattr(part, "reached_eos", True)),
+            "unknown",
+        )
+        return Audio(b"".join(pcm_parts), 24000, total_api_ms, first_pcm_ms, total_chunks, total_gen_ms,
+                     stop_reason, reached_eos)
 
     def _synthesize_chunk_with_recovery(self, chunk, cancel, max_tokens=513, pcm_sink=None, allow_split=True):
         seeds = DEFAULT_SYNTH_SEEDS if allow_split else DEFAULT_SYNTH_SEEDS[:2]
         last_non_eos = None
+        best_lenient = None
         for seed in seeds:
             if cancel.is_set():
                 raise Cancelled("已停止")
             try:
-                return self._synthesize_once(chunk, cancel, max_tokens=max_tokens, pcm_sink=pcm_sink, seed=seed)
+                audio = self._synthesize_once(chunk, cancel, max_tokens=max_tokens, pcm_sink=pcm_sink, seed=seed)
             except Exception as exc:
                 if cancel.is_set() or isinstance(exc, Cancelled) or not is_non_eos_error(exc):
                     raise
                 last_non_eos = exc
+                continue
+            if getattr(audio, "reached_eos", True) or pcm_sink is not None:
+                return audio
+            if best_lenient is None:
+                best_lenient = audio
         if allow_split and len(chunk) > 30:
             sub_chunks = split_text_chunks(chunk, max(20, len(chunk) // 2))
             if len(sub_chunks) >= 2:
-                return self._merge_chunks(
-                    sub_chunks,
-                    lambda sub: self._synthesize_chunk_with_recovery(
-                        sub, cancel, max_tokens=max_tokens, pcm_sink=pcm_sink, allow_split=False
-                    ),
-                    cancel,
-                    pcm_sink=pcm_sink,
-                )
+                try:
+                    sub_audio = self._merge_chunks(
+                        sub_chunks,
+                        lambda sub: self._synthesize_chunk_with_recovery(
+                            sub, cancel, max_tokens=max_tokens, pcm_sink=pcm_sink, allow_split=False
+                        ),
+                        cancel,
+                        pcm_sink=pcm_sink,
+                    )
+                    if getattr(sub_audio, "reached_eos", True) or best_lenient is None:
+                        return sub_audio
+                    return best_lenient
+                except Exception as exc:
+                    if cancel.is_set() or isinstance(exc, Cancelled) or not is_non_eos_error(exc):
+                        raise
+                    last_non_eos = exc
+        if best_lenient is not None:
+            return best_lenient
         raise RuntimeError(NON_EOS_USER_MESSAGE) from last_non_eos
 
     def synthesize(self, text, cancel, max_tokens=513, pcm_sink=None):

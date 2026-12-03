@@ -118,7 +118,9 @@ class Worker:
                                                    "api_ms": audio.api_ms,
                                                    "generation_ms": getattr(audio, "generation_ms", -1),
                                                    "loads": self.engine.loads,
-                                                   "first_pcm_ms": audio.first_pcm_ms, "chunks": audio.chunks}))
+                                                   "first_pcm_ms": audio.first_pcm_ms, "chunks": audio.chunks,
+                                                   "reached_eos": getattr(audio, "reached_eos", True),
+                                                   "stop_reason": getattr(audio, "stop_reason", "eos")}))
                     elif action == "clone_wav":
                         if pack is None:
                             raise ValueError("请先校验并导入本地模型目录")
