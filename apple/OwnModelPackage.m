@@ -50,17 +50,38 @@ NSDictionary *OrTTSOwnPackageInfo(NSInteger kind) {
     return out;
 }
 
+static BOOL OrTTSIsSafeRelPath(NSString *path) {
+    if (![path isKindOfClass:NSString.class] || !path.length) return NO;
+    if ([path hasPrefix:@"/"] || [path containsString:@"\\"] || [path containsString:@"//"]) return NO;
+    for (NSString *part in [path componentsSeparatedByString:@"/"]) {
+        if (!part.length || [part isEqual:@"."] || [part isEqual:@".."]) return NO;
+    }
+    return YES;
+}
+
+static BOOL OrTTSIsHexSha256(NSString *sha) {
+    if (![sha isKindOfClass:NSString.class] || sha.length != 64) return NO;
+    return [sha rangeOfString:@"^[0-9a-f]{64}$" options:NSRegularExpressionSearch].location != NSNotFound;
+}
+
 NSDictionary *OrTTSVerifiedOwnModelManifest(NSData *data, NSDictionary *info) {
     if (!OrTTSValidOwnCatalogEntry(info) || !data.length || data.length>2*1024*1024) return nil;
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(data.bytes,(CC_LONG)data.length,digest);
-    NSMutableString *hash=[NSMutableString new];
-    for (NSUInteger i=0;i<sizeof(digest);i++) [hash appendFormat:@"%02x",digest[i]];
-    NSMutableSet<NSString*> *allowed=[NSMutableSet set];
-    if ([info[@"manifest_sha256"] isKindOfClass:NSString.class]) [allowed addObject:info[@"manifest_sha256"]];
-    if ([info[@"manifest_sha256s"] isKindOfClass:NSArray.class]) for (id item in info[@"manifest_sha256s"]) if ([item isKindOfClass:NSString.class]) [allowed addObject:item];
-    if (![allowed containsObject:hash]) return nil;
     id document=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![document isKindOfClass:NSDictionary.class] || ![document[@"revision"] isEqual:info[@"revision"]] || ![document[@"model_id"] isEqual:info[@"id"]] || ![document[@"schema"] isEqual:@"ortts-download-manifest-v1"]) return nil;
+    NSString *expectedTier=[info[@"tier"] isKindOfClass:NSString.class]?info[@"tier"]:nil;
+    NSString *actualTier=[document[@"tier"] isKindOfClass:NSString.class]?document[@"tier"]:nil;
+    if (expectedTier.length && actualTier.length && ![expectedTier.lowercaseString isEqual:actualTier.lowercaseString]) return nil;
+    NSArray *files=document[@"files"];
+    if (![files isKindOfClass:NSArray.class] || !files.count || files.count>256) return nil;
+    NSMutableSet<NSString *> *seen=[NSMutableSet set];
+    for (id entry in files) {
+        if (![entry isKindOfClass:NSDictionary.class]) return nil;
+        NSString *path=entry[@"path"], *sha=entry[@"sha256"];
+        id bytesVal=entry[@"bytes"];
+        if (!OrTTSIsSafeRelPath(path) || [seen containsObject:path] || !OrTTSIsHexSha256(sha)) return nil;
+        if (![bytesVal isKindOfClass:NSNumber.class] || [bytesVal longLongValue] < 0) return nil;
+        [seen addObject:path];
+    }
     return document;
 }
 

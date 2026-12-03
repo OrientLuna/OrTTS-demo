@@ -76,7 +76,7 @@ final class ModelManager {
  File download(String manifestUrl)throws Exception{return download(manifestUrl,"P3");}
  File download(String manifestUrl,String variant)throws Exception{return download(manifestUrl,variant,null);}
  File download(String manifestUrl,String variant,JSONObject expected)throws Exception{
-  progress.update("获取模型清单");byte[] bytes=readManifest(manifestUrl,expected);String manifestSha=shaBytes(bytes);String canonicalSha=expected!=null?expected.getString("manifest_sha256"):manifestSha;JSONObject m=new JSONObject(new String(bytes,StandardCharsets.UTF_8));if(expected!=null&&(!matchesManifestSha(manifestSha,expected)||!m.getString("model_id").equals(expected.getString("id"))||!m.getString("revision").equals(expected.getString("revision"))))throw new IOException("模型清单与目录固定版本不匹配");LinkedHashMap<String,JSONObject> files=selected(m,variant);requireCore(m,files);File old=findInstalled(m.getString("model_id"),m.getString("revision"),canonicalSha);JSONObject oldMeta=null;
+  progress.update("获取模型清单");byte[] bytes=readManifest(manifestUrl,expected);String manifestSha=shaBytes(bytes);String canonicalSha=expected!=null?expected.optString("manifest_sha256",manifestSha):manifestSha;JSONObject m=new JSONObject(new String(bytes,StandardCharsets.UTF_8));if(!matchesExpectedManifest(m,expected))throw new IOException("模型清单与目录版本不匹配");LinkedHashMap<String,JSONObject> files=selected(m,variant);requireCore(m,files);File old=findInstalled(m.getString("model_id"),m.getString("revision"),canonicalSha);JSONObject oldMeta=null;
   if(old!=null)try{oldMeta=manifest(old);if(!oldMeta.getString("model_id").equals(m.getString("model_id"))||!oldMeta.getString("revision").equals(m.getString("revision"))){old=null;oldMeta=null;}}catch(Exception ignored){old=null;oldMeta=null;}
   File[] installedRoots=new File(context.getFilesDir(),"models").listFiles(f->f.isDirectory()&&f.getName().startsWith("release-"));VerifiedAssetReuse shared=new VerifiedAssetReuse(installedRoots==null?Collections.emptyList():Arrays.asList(installedRoots));File dir=staging();try{String base=m.getString("base_url");List<String> staged=new ArrayList<>();long total=0;for(JSONObject v:files.values())total+=v.getLong("bytes");long reused=0;int position=0;
    for(Map.Entry<String,JSONObject> e:files.entrySet()){position++;progress.update("准备模型 "+position+"/"+files.size());JSONObject v=e.getValue();File have=old==null?null:child(old,e.getKey());if(have!=null&&have.isFile()&&have.length()==v.getLong("bytes")&&sha(have).equals(v.getString("sha256"))){reused+=have.length();continue;}File f=child(dir,e.getKey());f.getParentFile().mkdirs();if(shared.materialize(v,f)){reused+=v.getLong("bytes");progress.update("复用本地文件 "+position+"/"+files.size());}else downloadFile(v.optString("url",base+e.getKey()),fileAlternatives(v,expected,e.getKey()),f,v.getLong("bytes"),v.getString("sha256"),"下载模型 "+position+"/"+files.size());staged.add(e.getKey());}
@@ -99,12 +99,20 @@ final class ModelManager {
   throw new IOException("所有可用下载通道均失败",failure);
  }
 
- private static boolean matchesManifestSha(String sha,JSONObject expected){
+ private static boolean validManifestSchema(JSONObject m){
+  if(m==null||!"ortts-download-manifest-v1".equals(m.optString("schema")))return false;
+  if(m.optString("model_id","").trim().isEmpty()||m.optString("revision","").trim().isEmpty())return false;
+  JSONArray files=m.optJSONArray("files");
+  return files!=null&&files.length()>=1&&files.length()<=256;
+ }
+ private static boolean matchesExpectedManifest(JSONObject m,JSONObject expected){
+  if(!validManifestSchema(m))return false;
   if(expected==null)return true;
-  if(sha.equals(expected.optString("manifest_sha256")))return true;
-  JSONArray alts=expected.optJSONArray("manifest_sha256s");
-  if(alts!=null)for(int i=0;i<alts.length();i++)if(sha.equals(alts.optString(i)))return true;
-  return false;
+  if(!m.optString("model_id").equals(expected.optString("id"))||!m.optString("revision").equals(expected.optString("revision")))return false;
+  String expectedTier=expected.optString("tier","").trim();
+  String actualTier=m.optString("tier","").trim();
+  if(!expectedTier.isEmpty()&&!actualTier.isEmpty()&&!expectedTier.equalsIgnoreCase(actualTier))return false;
+  return true;
  }
  private static JSONArray fileAlternatives(JSONObject v,JSONObject expected,String relPath){
   JSONArray out=new JSONArray();
@@ -120,7 +128,7 @@ final class ModelManager {
  private byte[] readManifest(String url,JSONObject expected)throws Exception{
   Exception failure=null;for(String address:DownloadSources.candidates(context,url,expected!=null?expected.optJSONArray("manifest_urls"):null))try{
    byte[] b=readLimited(open(address),2*1024*1024);JSONObject m=new JSONObject(new String(b,StandardCharsets.UTF_8));
-   if(expected!=null&&(!matchesManifestSha(shaBytes(b),expected)||!m.getString("model_id").equals(expected.getString("id"))||!m.getString("revision").equals(expected.getString("revision"))))throw new IOException("模型清单与目录固定版本不匹配");return b;
+   if(!matchesExpectedManifest(m,expected))throw new IOException("模型清单与目录版本不匹配");return b;
   }catch(Exception e){failure=e;}throw new IOException("无法从所选通道获取可信模型清单",failure);
  }
  private static InputStream open(String address)throws IOException{return open(address,null);}

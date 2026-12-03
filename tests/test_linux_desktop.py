@@ -16,7 +16,7 @@ from unittest import TestCase, mock, skipUnless
 
 from desktop.download import CHANNELS, base_url, build_ssl_context, download_error, download_pack, package_lock, parse_manifest, SecureRedirect
 from desktop.engine import Audio, DEFAULT_SYNTH_SEEDS, Engine, is_non_eos_error, NON_EOS_USER_MESSAGE
-from desktop.models import ALT_MANIFEST_SHA256, APP_VERSION, Cancelled, PACKAGES, trusted_manifest_sha256s, verify_pack
+from desktop.models import ALT_MANIFEST_SHA256, APP_VERSION, Cancelled, PACKAGES, package_subdir, trusted_manifest_sha256s, verify_pack
 from desktop.recorder import _write_mono_pcm16_wav
 from desktop.text_chunk import CHUNK_PAUSE_SAMPLES, split_text_chunks
 from linux.audio import StreamPlayer
@@ -79,10 +79,14 @@ class DownloadTests(TestCase):
                             (self.root / "voices/female.f32").stat().st_ino)
 
     def test_wrong_manifest_sha(self):
-        with mock.patch.dict(PACKAGES, {"Q4": ("fixture", "test", "0" * 64)}):
-            with self.assertRaisesRegex(ValueError, "清单 SHA256"):
+        with mock.patch.dict(PACKAGES, {"Q4": ("fixture", "other-revision", "0" * 64)}):
+            with self.assertRaisesRegex(ValueError, "不匹配"):
                 download_pack(self.root, "Q4", "ModelScope")
         self.assertFalse((self.root / "DOWNLOAD_MANIFEST.json").exists())
+        # Self-verification accepts an updated manifest with an unpinned SHA when schema & files match.
+        with mock.patch.dict(PACKAGES, {"Q4": ("fixture", "test", "0" * 64)}):
+            pack = download_pack(self.root, "Q4", "ModelScope")
+            self.assertEqual(pack.package, "Q4")
 
     def test_wrong_file_sha_preserves_partial(self):
         self.files["voices/female.f32"] = b"oops"
@@ -423,20 +427,24 @@ class DownloadTests(TestCase):
         }
         raw = json.dumps(alt_manifest).encode("utf-8")
         alt_sha = hashlib.sha256(raw).hexdigest()
-        with mock.patch.dict(ALT_MANIFEST_SHA256, {"S15": (alt_sha,)}):
-            self.assertEqual(parse_manifest(raw, "S15")["base_url"], alt_manifest["base_url"])
-            pack_dir = self.temp_root / "hf-pack"
-            (pack_dir / "native" / "bridge").mkdir(parents=True)
-            (pack_dir / "voices").mkdir(parents=True)
-            (pack_dir / "DOWNLOAD_MANIFEST.json").write_bytes(raw)
-            (pack_dir / "native" / "model.gguf").write_bytes(payload)
-            (pack_dir / "native" / "bridge" / "MANIFEST.json").write_bytes(bridge_doc)
-            (pack_dir / "voices" / "female.f32").write_bytes(voice_doc)
-            verified = verify_pack(pack_dir, "S15")
-            self.assertEqual(verified.manifest_sha256, alt_sha)
+        self.assertEqual(parse_manifest(raw, "S15")["base_url"], alt_manifest["base_url"])
+        pack_dir = self.temp_root / "hf-pack"
+        (pack_dir / "native" / "bridge").mkdir(parents=True)
+        (pack_dir / "voices").mkdir(parents=True)
+        (pack_dir / "DOWNLOAD_MANIFEST.json").write_bytes(raw)
+        (pack_dir / "native" / "model.gguf").write_bytes(payload)
+        (pack_dir / "native" / "bridge" / "MANIFEST.json").write_bytes(bridge_doc)
+        (pack_dir / "voices" / "female.f32").write_bytes(voice_doc)
+        verified = verify_pack(pack_dir, "S15")
+        self.assertEqual(verified.manifest_sha256, alt_sha)
+        # Wrong schema is still rejected.
+        bad_manifest = dict(alt_manifest, schema="wrong-schema")
         with self.assertRaises(ValueError):
-            parse_manifest(raw, "S15")
-        self.assertEqual(APP_VERSION, "0.5.2")
+            parse_manifest(json.dumps(bad_manifest).encode("utf-8"), "S15")
+        self.assertEqual(package_subdir("S15"), "v0.5-s15")
+        self.assertEqual(package_subdir("G4"), "v0.5-g4")
+        self.assertEqual(package_subdir("P5"), "v0.5-p5")
+        self.assertEqual(APP_VERSION, "0.5.1-fix.1")
 
     def test_text_chunker_splits_long_repeated_text_within_budget(self):
         short = "单段短文本测试。"

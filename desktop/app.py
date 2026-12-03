@@ -20,7 +20,7 @@ if __package__ in (None, ""):
 from desktop.audio import Player
 from desktop.clone_preprocess import preprocess_wav_inplace
 from desktop.recorder import record_wav
-from desktop.models import ALT_MANIFEST_SHA256, APP_VERSION, available_packages, LOCAL_ONLY_PACKAGES, P3_ONLY_PACKAGES, P5_ONLY_PACKAGES, PACKAGES, VOICE_NAMES
+from desktop.models import ALT_MANIFEST_SHA256, APP_VERSION, available_packages, LOCAL_ONLY_PACKAGES, P3_ONLY_PACKAGES, P5_ONLY_PACKAGES, PACKAGES, package_subdir, VOICE_NAMES
 from desktop.engine import supports_four_round
 from desktop.worker import Worker
 from desktop.download import CHANNELS
@@ -56,6 +56,8 @@ class App:
             config = {}
         known = config.get("verified_directories", [])
         self.verified_directories = [p for p in known if isinstance(p, str)][:8] if isinstance(known, list) else []
+        raw_pkg_dirs = config.get("package_directories", {})
+        self.package_directories = {k: v for k, v in raw_pkg_dirs.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(raw_pkg_dirs, dict) else {}
         self.streaming = stream_player is not None
         self.player = stream_player or Player()
         self.worker = Worker(self.home / "outputs", library,
@@ -296,7 +298,8 @@ class App:
                                                    "channel": self.channel.get(), "download_parent": self.download_parent,
                                                    "lang": self.lang,
                                                    "clone_consent_skip": self.clone_consent_skip,
-                                                   "verified_directories": self.verified_directories}, ensure_ascii=False))
+                                                   "verified_directories": self.verified_directories,
+                                                   "package_directories": self.package_directories}, ensure_ascii=False))
         except OSError:
             self.transfer.set("设置未能保存；本次操作不受影响，下次启动需重新选择目录。")
 
@@ -531,8 +534,14 @@ class App:
                                          initialdir=str(initial if initial.is_dir() else self.home))
         if not parent:
             return
-        directory = Path(parent) / PACKAGES[package][1]
+        directory = Path(parent) / package_subdir(package)
         reuse = list(self.verified_directories)
+        for p in self.package_directories.values():
+            if p not in reuse:
+                reuse.append(p)
+        legacy_v05 = Path(parent) / "v0.5.0"
+        if legacy_v05.is_dir() and str(legacy_v05) not in reuse:
+            reuse.append(str(legacy_v05))
         if self.pack and str(self.pack.root) not in reuse:
             reuse.append(str(self.pack.root))
         self.player.stop()
@@ -577,13 +586,22 @@ class App:
         self.variant.set("P5" if package in P5_ONLY_PACKAGES else "P3")
         self.variant_box.configure(values=["P5"] if package in P5_ONLY_PACKAGES else ["P3"] if package in P3_ONLY_PACKAGES else ["P3", "P5"])
         self.model_status.set("尚未校验此版本")
+        saved_dir = self.package_directories.get(package, "")
+        if not saved_dir:
+            base = Path(self.download_parent) if isinstance(self.download_parent, str) and self.download_parent else self.home
+            candidate = base / package_subdir(package)
+            if candidate.is_dir():
+                saved_dir = str(candidate)
+        self.directory.set(saved_dir)
         self._submit("release")
-        if package in LOCAL_ONLY_PACKAGES:
+        if package == "Custom":
+            self.status.set("已选择自定义/第三方模型，请通过「导入本地模型…」选择含 DOWNLOAD_MANIFEST.json 或 model.json 的目录。")
+        elif package in LOCAL_ONLY_PACKAGES:
             self.status.set("已选择冻结四轮 P3 包，请通过「导入本地模型…」选择 repack.py 生成的目录。")
         elif package == "G4" and not self.four_round_supported:
             self.status.set("提示：极速版 v0.5-g4（schedule=four_round）需要 ortts-engine >= v0.5.0，当前引擎不支持，请升级引擎后再合成。")
         else:
-            self.status.set("版本已切换，请重新选择并校验模型目录。")
+            self.status.set("版本已切换，请下载或选择对应模型目录校验。")
 
     def choose_directory(self):
         directory = filedialog.askdirectory(title="选择包含清单、native、voices 的完整模型目录", initialdir=self.directory.get() or str(Path.home()))
@@ -599,7 +617,7 @@ class App:
         self.directory.set(str(directory))
         self.status.set("正在校验全部文件的大小和 SHA256…")
         self.model_status.set("校验中 · 不复制、不修改模型")
-        self._submit("import", directory=directory, package=self.package_key())
+        self._submit("import", directory=directory, package="auto")
 
     def synthesize(self):
         if self.busy or not self.pack:
@@ -694,6 +712,10 @@ class App:
                     self.model_status.set("模型已释放 · 下次合成自动加载")
                 elif event == "imported":
                     self.pack = value
+                    if value.package in self.packages:
+                        self.package.set(self.packages[value.package][0])
+                    self.directory.set(str(value.root))
+                    self.package_directories[value.package] = str(value.root)
                     self._refresh_voice_choices(select_cloned=False)
                     self.variant_box.configure(values=value.variants)
                     self.variant.set(value.variants[0] if value.variants else "P3")
@@ -701,10 +723,11 @@ class App:
                     self.save_settings()
                     self.model_status.set(f"已校验 · {len(value.voices)} 个音色")
                     schedule = getattr(value, "predictor_schedule", "serial")
+                    pkg_label = (getattr(value, "display_name", "") or PACKAGES.get(value.package, (value.package,))[0]) if value.package == "Custom" else PACKAGES.get(value.package, (value.package,))[0]
                     if schedule == "four_round" and not self.four_round_supported:
                         self.status.set("提示：该模型为极速版 four_round 调度，需要 ortts-engine >= v0.5.0，请升级引擎后再合成。")
                     else:
-                        self.status.set(f"模型校验通过 · {PACKAGES[value.package][0]} · {len(value.voices)} 个音色 · schedule={schedule}")
+                        self.status.set(f"模型校验通过 · {pkg_label} · {len(value.voices)} 个音色 · schedule={schedule}")
                     self.transfer.set("可开始合成。P3 为轻量版本；P5 仅在模型包支持时开放。")
                 elif event == "cloned":
                     self._refresh_voice_choices(select_cloned=True)

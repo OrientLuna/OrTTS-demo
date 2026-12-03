@@ -1,11 +1,12 @@
-"""Offline model import. Trust roots match apple/OwnModelPackage.m."""
+"""Offline model import and manifest self-verification."""
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 import hashlib
 import json
+import re
 
 
-APP_VERSION = "0.5.2"
+APP_VERSION = "0.5.1-fix.1"
 
 PACKAGES = {
     "S15": ("0.6B · 均衡版 S15 (v0.5)", "v0.5.0", "86291b6f370c60c4703280eed3f596d15bad8ee65dc18074093a87759a74124a"),
@@ -15,6 +16,17 @@ PACKAGES = {
     "FourRound": ("0.6B · 扩池四轮 P3（本地导入）", "20261109-local-not-release", "ebd5deee7981d75a9b927fc2fd0b0df404287a3c737702a09580d40d9c9cdedd"),
     "Q8": ("0.6B · Q8量化（v0.3.1）", "v0.3.1-preview", "2b23c30f658e88ce8b3215e4ea24dacf8898ffca159a7908f61a8942e9e93720"),
     "Legacy": ("0.6B · LFM解码（历史版）", "v0.2.0-preview", "20e24b0bc7fd0e3b58e31dcb409c07102f9e0ddf33f8e70153f69073271b5f7f"),
+    "Custom": ("自定义 / 第三方模型（本地导入）", "", ""),
+}
+PACKAGE_DIRS = {
+    "S15": "v0.5-s15",
+    "G4": "v0.5-g4",
+    "P5": "v0.5-p5",
+    "Q4": "v0.3.1-ptq-q4",
+    "FourRound": "p3-four-round",
+    "Q8": "v0.3.1-preview",
+    "Legacy": "v0.2.0-preview",
+    "Custom": "custom",
 }
 ALT_MANIFEST_SHA256 = {
     "S15": ("1c3c4a9295b5786406204df68eb0c1f1f45e335a5dbd1295aaff9bcb32cfe8a1",),
@@ -25,10 +37,16 @@ ALT_MANIFEST_SHA256 = {
 
 def trusted_manifest_sha256s(package):
     return (PACKAGES[package][2], *ALT_MANIFEST_SHA256.get(package, ()))
+
+
+def package_subdir(package):
+    return PACKAGE_DIRS.get(package) or PACKAGES.get(package, ("", "", ""))[1] or package.lower()
+
+
 PACKAGE_MODEL_IDS = {
     "FourRound": "research-four-round-expanded-1235",
 }
-LOCAL_ONLY_PACKAGES = {"FourRound"}
+LOCAL_ONLY_PACKAGES = {"FourRound", "Custom"}
 P3_ONLY_PACKAGES = {"S15", "G4", "Q4", "FourRound"}
 P5_ONLY_PACKAGES = {"P5"}
 VOICE_NAMES = {"female": "女声1", "female_2": "女声2", "male": "男声1", "male_2": "男声2"}
@@ -129,6 +147,7 @@ class ModelPack:
     # Detect changes before reusing a verified directory/loaded engine.
     signatures: tuple
     predictor_schedule: str = "serial"
+    display_name: str = ""
 
     def unchanged(self):
         try:
@@ -143,7 +162,86 @@ def signature(path):
     return (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
 
 
-def verify_pack(directory, package, progress=lambda text: None, cancel=None):
+def _extract_voices(entries):
+    known = [v for v in VOICE_NAMES if f"voices/{v}.f32" in entries]
+    extra = sorted(
+        path[len("voices/"):-len(".f32")]
+        for path in entries
+        if path.startswith("voices/") and path.endswith(".f32")
+        and "/" not in path[len("voices/"):]
+        and path[len("voices/"):-len(".f32")] not in VOICE_NAMES
+    )
+    return tuple(known + extra)
+
+
+def detect_package(doc, entries=None, predictor_schedule="serial"):
+    """Identify the built-in package from manifest metadata, or 'Custom' for third-party/future packs."""
+    model_id = doc.get("model_id", "")
+    revision = doc.get("revision", "")
+    if model_id == PACKAGE_MODEL_IDS["FourRound"] or revision == PACKAGES["FourRound"][1]:
+        return "FourRound"
+    if model_id != "OrientLuna/OrTTS-Qwen3-LFM-0.6B":
+        return "Custom"
+    tier = str(doc.get("tier", "")).strip().lower()
+    if tier in ("s15", "g4", "p5"):
+        return tier.upper()
+    supported = doc.get("supported_variants")
+    if revision == PACKAGES["S15"][1]:
+        if isinstance(supported, list) and "P5" in supported and "P3" not in supported:
+            return "P5"
+        if predictor_schedule == "four_round":
+            return "G4"
+        return "S15"
+    for key in ("Q4", "Q8", "Legacy", "S15", "G4", "P5"):
+        if revision and revision == PACKAGES[key][1]:
+            return key
+    return "Custom"
+
+
+def _extract_variants(doc, entries, resolved_package):
+    raw = doc.get("supported_variants")
+    if isinstance(raw, list):
+        filtered = tuple(v for v in ("P3", "P5") if v in raw)
+        if filtered and len(filtered) == len(raw):
+            return filtered
+    if resolved_package in P5_ONLY_PACKAGES:
+        return ("P5",)
+    if resolved_package in P3_ONLY_PACKAGES:
+        return ("P3",)
+    if resolved_package == "Custom":
+        has_p3 = "P3/predictor/config.json" in entries and (
+            "P3/predictor/predictor.gguf" in entries or "P3/predictor/predictor.safetensors" in entries
+        )
+        return ("P3",) if has_p3 else ("P5",)
+    return ("P3", "P5")
+
+
+def verify_manifest_identity(doc, package, entries=None, predictor_schedule="serial"):
+    """Self-verify manifest schema/identity and check compatibility when a specific built-in package is requested."""
+    if (not isinstance(doc, dict) or
+            doc.get("schema") != "ortts-download-manifest-v1" or
+            not isinstance(doc.get("model_id"), str) or not doc["model_id"].strip() or
+            not isinstance(doc.get("revision"), str) or not doc["revision"].strip()):
+        raise ValueError("模型清单格式或身份不匹配")
+    if package in (None, "auto", "Custom"):
+        return
+    expected_model_id = PACKAGE_MODEL_IDS.get(package, "OrientLuna/OrTTS-Qwen3-LFM-0.6B")
+    if doc["revision"] != PACKAGES[package][1] or doc["model_id"] != expected_model_id:
+        raise ValueError("模型清单身份或版本不匹配")
+    tier = str(doc.get("tier", "")).strip().lower()
+    if package in ("S15", "G4", "P5"):
+        if tier in ("s15", "g4", "p5") and tier != package.lower():
+            raise ValueError(f"模型包版本不匹配：清单为 {tier.upper()}，当前所选为 {package}")
+        supported = doc.get("supported_variants")
+        if package == "S15" and (predictor_schedule == "four_round" or supported == ["P5"]):
+            raise ValueError("模型包版本不匹配：当前目录不是均衡版 S15")
+        if package == "G4" and supported == ["P5"]:
+            raise ValueError("模型包版本不匹配：当前目录不是极速版 G4")
+        if package == "P5" and isinstance(supported, list) and "P5" not in supported:
+            raise ValueError("模型包版本不匹配：当前目录不支持高保真版 P5")
+
+
+def verify_pack(directory, package="auto", progress=lambda text: None, cancel=None):
     root = Path(directory).expanduser().resolve(strict=True)
     candidates = [root / "DOWNLOAD_MANIFEST.json", root / "download-manifest.json", root / "model.json"]
     manifest = next((p for p in candidates if p.is_file()), None)
@@ -153,30 +251,33 @@ def verify_pack(directory, package, progress=lambda text: None, cancel=None):
         raise ValueError("清单路径或大小无效")
     data = manifest.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
-    if digest not in trusted_manifest_sha256s(package):
-        raise ValueError("模型清单 SHA256 不匹配：请选择对应的模型版本，勿混用模型包")
-    doc = json.loads(data)
-    expected_model_id = PACKAGE_MODEL_IDS.get(package, "OrientLuna/OrTTS-Qwen3-LFM-0.6B")
-    if (doc.get("schema") != "ortts-download-manifest-v1" or
-            doc.get("revision") != PACKAGES[package][1] or
-            doc.get("model_id") != expected_model_id):
-        raise ValueError("模型清单身份不匹配")
+    try:
+        doc = json.loads(data)
+    except ValueError as exc:
+        raise ValueError("模型清单 JSON 解析失败") from exc
+    if not isinstance(doc, dict) or not isinstance(doc.get("files"), list) or not 1 <= len(doc["files"]) <= 256:
+        raise ValueError("模型清单文件数或格式无效")
     files = doc["files"]
-    if not isinstance(files, list) or not 1 <= len(files) <= 256:
-        raise ValueError("模型清单文件数无效")
     entries, signatures = {}, [(manifest, signature(manifest))]
     for i, entry in enumerate(files):
         if cancel is not None and cancel.is_set():
             raise Cancelled("已停止模型校验")
-        name = entry["path"]
+        if not isinstance(entry, dict):
+            raise ValueError("模型清单条目格式无效")
+        name = entry.get("path")
+        expected_bytes = entry.get("bytes")
+        expected_sha = entry.get("sha256")
+        if (type(expected_bytes) is not int or expected_bytes < 0 or
+                not isinstance(expected_sha, str) or not re.fullmatch("[0-9a-f]{64}", expected_sha)):
+            raise ValueError(f"模型清单文件长度或 SHA256 格式无效：{name}")
         if name in entries:
             raise ValueError(f"清单重复路径：{name}")
         path = safe_path(root, name)
         progress(f"校验模型 {i + 1}/{len(files)}：{name}")
         before = signature(path)
-        if before[2] != entry["bytes"]:
+        if before[2] != expected_bytes:
             raise ValueError(f"模型文件大小不匹配：{name}")
-        if sha256_file(path, cancel) != entry["sha256"] or before != signature(path):
+        if sha256_file(path, cancel) != expected_sha or before != signature(path):
             raise ValueError(f"模型文件 SHA256 不匹配或校验期间发生修改：{name}")
         entries[name] = entry
         signatures.append((root / name, before))
@@ -185,13 +286,17 @@ def verify_pack(directory, package, progress=lambda text: None, cancel=None):
     bridge = decoder.get("dequant_manifest", "native/bridge/MANIFEST.json")
     if bridge not in entries:
         raise ValueError("清单中缺少受信任的 bridge/dequant 条目")
-    voices = tuple(v for v in VOICE_NAMES if f"voices/{v}.f32" in entries)
+    voices = _extract_voices(entries)
     if not voices:
         raise ValueError("模型包没有可用音色")
     model_json = root / "model.json"
     if model_json.is_file() and manifest.name != "model.json" and model_json.resolve().is_relative_to(root):
         signatures.append((model_json, signature(model_json)))
     predictor_schedule = extract_predictor_schedule(root, doc)
-    variants = ("P5",) if package in P5_ONLY_PACKAGES else ("P3",) if package in P3_ONLY_PACKAGES else ("P3", "P5")
-    return ModelPack(root, package, digest, entries[bridge]["sha256"], voices,
-                     variants, tuple(signatures), predictor_schedule)
+    verify_manifest_identity(doc, package, entries, predictor_schedule)
+    detected = detect_package(doc, entries, predictor_schedule)
+    final_package = detected if package in (None, "auto") else package
+    variants = _extract_variants(doc, entries, final_package)
+    display_name = str(doc.get("display_name") or doc.get("model_id") or "")
+    return ModelPack(root, final_package, digest, entries[bridge]["sha256"], voices,
+                     variants, tuple(signatures), predictor_schedule, display_name=display_name)

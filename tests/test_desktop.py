@@ -58,7 +58,7 @@ class ModelTests(TestCase):
 
     def test_wrong_package_rejected(self):
         self.trust_manifest()
-        with self.assertRaisesRegex(ValueError, "清单 SHA256"):
+        with self.assertRaisesRegex(ValueError, "不匹配"):
             verify_pack(self.root, "Q8")
 
     def test_missing_manifest(self):
@@ -139,7 +139,7 @@ class ModelTests(TestCase):
     def test_four_round_wrong_model_id_rejected(self):
         self.trust_manifest(package="FourRound", filename="model.json",
                             model_id="OrientLuna/OrTTS-Qwen3-LFM-0.6B")
-        with self.assertRaisesRegex(ValueError, "身份不匹配"):
+        with self.assertRaisesRegex(ValueError, "不匹配"):
             verify_pack(self.root, "FourRound")
 
     def test_four_round_wrong_sha_rejected(self):
@@ -149,8 +149,47 @@ class ModelTests(TestCase):
                "files": [{"path": k, "bytes": len(v), "sha256": hashlib.sha256(v).hexdigest()}
                          for k, v in self.data.items()]}
         (self.root / "model.json").write_bytes(json.dumps(doc).encode())
+        # Self-verification accepts unpinned manifest SHA when all file hashes match,
+        pack = verify_pack(self.root, "FourRound")
+        self.assertEqual(pack.package, "FourRound")
+        # but still rejects tampered files.
+        (self.root / "native/model.gguf").write_bytes(b"MODEL")
         with self.assertRaisesRegex(ValueError, "SHA256 不匹配"):
             verify_pack(self.root, "FourRound")
+
+    def test_custom_third_party_model_auto_detect_and_custom_voices(self):
+        custom_root = self.root / "third-party"
+        custom_files = {
+            "native/model.gguf": b"custom-model",
+            "native/dequant/MANIFEST.json": b'{"ok":true}',
+            "P3/predictor/config.json": b"{}",
+            "P3/predictor/predictor.gguf": b"pred",
+            "voices/narrator.f32": struct.pack("f", 0.25),
+        }
+        for name, data in custom_files.items():
+            p = custom_root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+        doc = {
+            "schema": "ortts-download-manifest-v1",
+            "model_id": "ThirdParty/CustomVoice-1.0",
+            "display_name": "Custom Community Voice",
+            "revision": "v1.0",
+            "runtime": {"decoder": {"dequant_manifest": "native/dequant/MANIFEST.json"}},
+            "files": [{"path": k, "bytes": len(v), "sha256": hashlib.sha256(v).hexdigest()}
+                      for k, v in custom_files.items()],
+        }
+        (custom_root / "DOWNLOAD_MANIFEST.json").write_bytes(json.dumps(doc).encode())
+        pack = verify_pack(custom_root, "auto")
+        self.assertEqual(pack.package, "Custom")
+        self.assertEqual(pack.voices, ("narrator",))
+        self.assertEqual(pack.variants, ("P3",))
+        self.assertEqual(pack.display_name, "Custom Community Voice")
+
+        # Tampering a third-party file is still strictly rejected.
+        (custom_root / "voices/narrator.f32").write_bytes(struct.pack("f", 0.99))
+        with self.assertRaisesRegex(ValueError, "SHA256 不匹配"):
+            verify_pack(custom_root, "auto")
 
     def test_available_packages_and_four_round_library_gate(self):
         self.assertIn("G4", available_packages(False))

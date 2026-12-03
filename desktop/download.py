@@ -14,7 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from desktop.models import Cancelled, PACKAGES, safe_path, sha256_file, trusted_manifest_sha256s, verify_pack
+from desktop.models import Cancelled, PACKAGES, _manifest_schedule, safe_path, sha256_file, verify_manifest_identity, verify_pack
 
 
 CHANNELS = {
@@ -106,28 +106,32 @@ def open_https(url, offset=0):
 
 
 def parse_manifest(data, package):
-    if len(data) > MAX_MANIFEST or hashlib.sha256(data).hexdigest() not in trusted_manifest_sha256s(package):
-        raise ValueError("下载清单 SHA256 不匹配")
-    doc = json.loads(data)
-    if (doc.get("schema") != "ortts-download-manifest-v1" or
-            doc.get("revision") != PACKAGES[package][1] or
-            doc.get("model_id") != "OrientLuna/OrTTS-Qwen3-LFM-0.6B"):
-        raise ValueError("下载清单身份不匹配")
+    if len(data) > MAX_MANIFEST:
+        raise ValueError("下载清单过大")
+    try:
+        doc = json.loads(data)
+    except ValueError as exc:
+        raise ValueError("下载清单 JSON 解析失败") from exc
+    if not isinstance(doc, dict):
+        raise ValueError("下载清单格式无效")
     files = doc.get("files")
     if not isinstance(files, list) or not 1 <= len(files) <= 256:
         raise ValueError("下载清单文件数无效")
-    seen = set()
+    seen = {}
     for entry in files:
+        if not isinstance(entry, dict):
+            raise ValueError("下载清单条目无效")
         name, size, sha = entry.get("path"), entry.get("bytes"), entry.get("sha256")
         # Use the same path grammar as offline import, without creating any files.
         safe_path(Path.cwd().resolve(), name)
         if name in seen or name in ("DOWNLOAD_MANIFEST.json", "download-manifest.json"):
             raise ValueError("下载清单重复或保留路径")
-        seen.add(name)
+        seen[name] = entry
         if type(size) is not int or not 0 <= size <= MAX_PACKAGE or not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{64}", sha):
             raise ValueError("下载清单文件长度或 SHA 无效")
     if sum(e["bytes"] for e in files) > MAX_PACKAGE:
         raise ValueError("模型包超过下载预算")
+    verify_manifest_identity(doc, package, seen, _manifest_schedule(doc) or "serial")
     return doc
 
 
