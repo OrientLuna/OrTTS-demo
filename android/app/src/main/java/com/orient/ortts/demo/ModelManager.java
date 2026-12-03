@@ -105,13 +105,21 @@ final class ModelManager {
   JSONArray files=m.optJSONArray("files");
   return files!=null&&files.length()>=1&&files.length()<=256;
  }
+ private static String normalizeTier(String raw){
+  if(raw==null)return "";
+  String s=raw.trim().toLowerCase(Locale.ROOT);
+  if("balanced".equals(s)||"s15".equals(s))return "s15";
+  if("fast".equals(s)||"g4".equals(s))return "g4";
+  if("high_fidelity".equals(s)||"hi_fi".equals(s)||"p5".equals(s))return "p5";
+  return s;
+ }
  private static boolean matchesExpectedManifest(JSONObject m,JSONObject expected){
   if(!validManifestSchema(m))return false;
   if(expected==null)return true;
   if(!m.optString("model_id").equals(expected.optString("id"))||!m.optString("revision").equals(expected.optString("revision")))return false;
-  String expectedTier=expected.optString("tier","").trim();
-  String actualTier=m.optString("tier","").trim();
-  if(!expectedTier.isEmpty()&&!actualTier.isEmpty()&&!expectedTier.equalsIgnoreCase(actualTier))return false;
+  String expectedTier=normalizeTier(expected.optString("tier",""));
+  String actualTier=normalizeTier(m.optString("tier",""));
+  if(!expectedTier.isEmpty()&&!actualTier.isEmpty()&&!expectedTier.equals(actualTier))return false;
   return true;
  }
  private static JSONArray fileAlternatives(JSONObject v,JSONObject expected,String relPath){
@@ -129,7 +137,7 @@ final class ModelManager {
   Exception failure=null;for(String address:DownloadSources.candidates(context,url,expected!=null?expected.optJSONArray("manifest_urls"):null))try{
    byte[] b=readLimited(open(address),2*1024*1024);JSONObject m=new JSONObject(new String(b,StandardCharsets.UTF_8));
    if(!matchesExpectedManifest(m,expected))throw new IOException("模型清单与目录版本不匹配");return b;
-  }catch(Exception e){failure=e;}throw new IOException("无法从所选通道获取可信模型清单",failure);
+  }catch(Exception e){failure=e;}throw new IOException("无法从所选通道获取可信模型清单"+(failure!=null&&failure.getMessage()!=null?"："+failure.getMessage():""),failure);
  }
  private static InputStream open(String address)throws IOException{return open(address,null);}
  private static InputStream open(String address,Context networkContext)throws IOException{URL url=new URL(address);if(url.getUserInfo()!=null||(!url.getProtocol().equals("https")&&!url.getProtocol().equals("http")))throw new IOException("仅支持HTTP/HTTPS下载地址");for(int i=0;i<6;i++){HttpURLConnection c=(HttpURLConnection)(networkContext==null?url.openConnection():DownloadNetworkPolicy.open(networkContext,url));c.setConnectTimeout(8000);c.setReadTimeout(20000);c.setInstanceFollowRedirects(false);c.setRequestProperty("User-Agent","OrTTS-Android/"+BuildConfig.VERSION_NAME);int code=c.getResponseCode();if(code>=300&&code<400){String next=c.getHeaderField("Location");c.disconnect();if(next==null)throw new IOException("无效下载跳转");URL redirected=new URL(url,next);if(url.getProtocol().equals("https")&&!redirected.getProtocol().equals("https"))throw new IOException("不允许HTTPS降级跳转");url=redirected;if(url.getUserInfo()!=null||(!url.getProtocol().equals("https")&&!url.getProtocol().equals("http")))throw new IOException("无效下载跳转");continue;}if(code!=200){c.disconnect();throw new IOException("下载失败 HTTP "+code);}InputStream in=c.getInputStream();return new FilterInputStream(in){public void close()throws IOException{try{super.close();}finally{c.disconnect();}}};}throw new IOException("下载跳转次数过多");}

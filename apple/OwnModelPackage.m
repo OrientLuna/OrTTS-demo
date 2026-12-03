@@ -64,13 +64,22 @@ static BOOL OrTTSIsHexSha256(NSString *sha) {
     return [sha rangeOfString:@"^[0-9a-f]{64}$" options:NSRegularExpressionSearch].location != NSNotFound;
 }
 
+static NSString *OrTTSNormalizeTier(id raw) {
+    if (![raw isKindOfClass:NSString.class]) return @"";
+    NSString *s = [[((NSString *)raw) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    if ([s isEqual:@"balanced"] || [s isEqual:@"s15"]) return @"s15";
+    if ([s isEqual:@"fast"] || [s isEqual:@"g4"]) return @"g4";
+    if ([s isEqual:@"high_fidelity"] || [s isEqual:@"hi_fi"] || [s isEqual:@"p5"]) return @"p5";
+    return s;
+}
+
 NSDictionary *OrTTSVerifiedOwnModelManifest(NSData *data, NSDictionary *info) {
     if (!OrTTSValidOwnCatalogEntry(info) || !data.length || data.length>2*1024*1024) return nil;
     id document=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     if (![document isKindOfClass:NSDictionary.class] || ![document[@"revision"] isEqual:info[@"revision"]] || ![document[@"model_id"] isEqual:info[@"id"]] || ![document[@"schema"] isEqual:@"ortts-download-manifest-v1"]) return nil;
-    NSString *expectedTier=[info[@"tier"] isKindOfClass:NSString.class]?info[@"tier"]:nil;
-    NSString *actualTier=[document[@"tier"] isKindOfClass:NSString.class]?document[@"tier"]:nil;
-    if (expectedTier.length && actualTier.length && ![expectedTier.lowercaseString isEqual:actualTier.lowercaseString]) return nil;
+    NSString *expectedTier=OrTTSNormalizeTier(info[@"tier"]);
+    NSString *actualTier=OrTTSNormalizeTier(document[@"tier"]);
+    if (expectedTier.length && actualTier.length && ![expectedTier isEqual:actualTier]) return nil;
     NSArray *files=document[@"files"];
     if (![files isKindOfClass:NSArray.class] || !files.count || files.count>256) return nil;
     NSMutableSet<NSString *> *seen=[NSMutableSet set];

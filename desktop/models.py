@@ -174,6 +174,19 @@ def _extract_voices(entries):
     return tuple(known + extra)
 
 
+def _normalize_tier(raw):
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip().lower()
+    if s in ("balanced", "s15"):
+        return "S15"
+    if s in ("fast", "g4"):
+        return "G4"
+    if s in ("high_fidelity", "hi_fi", "p5"):
+        return "P5"
+    return s.upper()
+
+
 def detect_package(doc, entries=None, predictor_schedule="serial"):
     """Identify the built-in package from manifest metadata, or 'Custom' for third-party/future packs."""
     model_id = doc.get("model_id", "")
@@ -182,9 +195,9 @@ def detect_package(doc, entries=None, predictor_schedule="serial"):
         return "FourRound"
     if model_id != "OrientLuna/OrTTS-Qwen3-LFM-0.6B":
         return "Custom"
-    tier = str(doc.get("tier", "")).strip().lower()
-    if tier in ("s15", "g4", "p5"):
-        return tier.upper()
+    tier = _normalize_tier(doc.get("tier", ""))
+    if tier in ("S15", "G4", "P5"):
+        return tier
     supported = doc.get("supported_variants")
     if revision == PACKAGES["S15"][1]:
         if isinstance(supported, list) and "P5" in supported and "P3" not in supported:
@@ -228,10 +241,10 @@ def verify_manifest_identity(doc, package, entries=None, predictor_schedule="ser
     expected_model_id = PACKAGE_MODEL_IDS.get(package, "OrientLuna/OrTTS-Qwen3-LFM-0.6B")
     if doc["revision"] != PACKAGES[package][1] or doc["model_id"] != expected_model_id:
         raise ValueError("模型清单身份或版本不匹配")
-    tier = str(doc.get("tier", "")).strip().lower()
+    tier = _normalize_tier(doc.get("tier", ""))
     if package in ("S15", "G4", "P5"):
-        if tier in ("s15", "g4", "p5") and tier != package.lower():
-            raise ValueError(f"模型包版本不匹配：清单为 {tier.upper()}，当前所选为 {package}")
+        if tier in ("S15", "G4", "P5") and tier != package:
+            raise ValueError(f"模型包版本不匹配：清单为 {tier}，当前所选为 {package}")
         supported = doc.get("supported_variants")
         if package == "S15" and (predictor_schedule == "four_round" or supported == ["P5"]):
             raise ValueError("模型包版本不匹配：当前目录不是均衡版 S15")
