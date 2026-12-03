@@ -5,7 +5,7 @@ import hashlib
 import json
 
 
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.5.2"
 
 PACKAGES = {
     "S15": ("0.6B · 均衡版 S15 (v0.5)", "v0.5.0", "86291b6f370c60c4703280eed3f596d15bad8ee65dc18074093a87759a74124a"),

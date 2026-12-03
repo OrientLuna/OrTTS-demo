@@ -33,6 +33,89 @@ static NSString *OrTTSDemoSchedule(NSDictionary *ownModel, NSDictionary *manifes
 }
 
 static NSString *const BridgeSHA = @"a4202fc2d5ba0352cd847b02e83fd7382b0a2ba54e3e3aefdc4c82c7aa068228";
+static NSArray<NSString *> *OrTTSSplitKeepingDelim(NSString *text, NSCharacterSet *delims, NSCharacterSet *closers) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray new];
+    NSUInteger start = 0, n = text.length, i = 0;
+    while (i < n) {
+        if ([delims characterIsMember:[text characterAtIndex:i]]) {
+            NSUInteger end = i + 1;
+            while (end < n && ([delims characterIsMember:[text characterAtIndex:end]] || [closers characterIsMember:[text characterAtIndex:end]])) end++;
+            NSString *piece = [[text substringWithRange:NSMakeRange(start, end - start)] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (piece.length) [parts addObject:piece];
+            start = end; i = end;
+        } else {
+            i++;
+        }
+    }
+    NSString *tail = [[text substringFromIndex:start] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (tail.length) [parts addObject:tail];
+    return parts;
+}
+static NSArray<NSString *> *OrTTSHardSplit(NSString *text, NSUInteger maxChars) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray new];
+    NSString *remaining = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    while (remaining.length > maxChars) {
+        NSUInteger cut = maxChars;
+        NSRange space = [remaining rangeOfString:@" " options:NSBackwardsSearch range:NSMakeRange(maxChars / 2, maxChars - maxChars / 2 + 1)];
+        if (space.location != NSNotFound && space.location > 0) cut = space.location;
+        NSString *piece = [[remaining substringToIndex:cut] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (piece.length) [parts addObject:piece];
+        remaining = [[remaining substringFromIndex:cut] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    }
+    if (remaining.length) [parts addObject:remaining];
+    return parts;
+}
+static NSArray<NSString *> *OrTTSSplitTextChunks(NSString *text, NSUInteger maxChars) {
+    NSString *stripped = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!stripped.length) return @[];
+    if (maxChars == 0) return @[stripped];
+    NSString *normalized = [[stripped stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"] stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+    NSMutableArray<NSString *> *paragraphs = [NSMutableArray new];
+    for (NSString *raw in [normalized componentsSeparatedByString:@"\n"]) {
+        NSString *t = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (t.length) [paragraphs addObject:t];
+    }
+    if (paragraphs.count == 1 && paragraphs.firstObject.length <= maxChars) return paragraphs;
+    NSCharacterSet *closers = [NSCharacterSet characterSetWithCharactersInString:@"”’\"')）】）》」』"];
+    NSCharacterSet *sentDelims = [NSCharacterSet characterSetWithCharactersInString:@"。！？!?；;…"];
+    NSCharacterSet *clauseDelims = [NSCharacterSet characterSetWithCharactersInString:@"，,、：:"];
+    NSMutableCharacterSet *punctOnly = [NSMutableCharacterSet whitespaceAndNewlineCharacterSet];
+    [punctOnly formUnionWithCharacterSet:NSCharacterSet.punctuationCharacterSet];
+    [punctOnly formUnionWithCharacterSet:NSCharacterSet.symbolCharacterSet];
+    [punctOnly addCharactersInString:@"_"];
+    NSMutableArray<NSString *> *out = [NSMutableArray new];
+    for (NSString *para in paragraphs) {
+        if (para.length <= maxChars) { [out addObject:para]; continue; }
+        NSMutableArray<NSString *> *pieces = [NSMutableArray new];
+        for (NSString *sent in OrTTSSplitKeepingDelim(para, sentDelims, closers)) {
+            if (sent.length <= maxChars) [pieces addObject:sent];
+            else for (NSString *clause in OrTTSSplitKeepingDelim(sent, clauseDelims, closers)) {
+                if (clause.length <= maxChars) [pieces addObject:clause];
+                else [pieces addObjectsFromArray:OrTTSHardSplit(clause, maxChars)];
+            }
+        }
+        NSString *current = @"";
+        for (NSString *piece in pieces) {
+            if (!piece.length) continue;
+            if (![piece stringByTrimmingCharactersInSet:punctOnly].length) {
+                if (current.length) current = [current stringByAppendingString:piece];
+                else if (out.count) out[out.count - 1] = [out.lastObject stringByAppendingString:piece];
+                continue;
+            }
+            if (!current.length) {
+                current = piece;
+            } else {
+                unichar prev = [current characterAtIndex:current.length - 1], next = [piece characterAtIndex:0];
+                BOOL asciiWord = prev < 128 && isalnum(prev) && next < 128 && isalnum(next);
+                NSString *sep = asciiWord ? @" " : @"";
+                if (current.length + sep.length + piece.length <= maxChars) current = [[current stringByAppendingString:sep] stringByAppendingString:piece];
+                else { [out addObject:current]; current = piece; }
+            }
+        }
+        if (current.length) [out addObject:current];
+    }
+    return out.count ? out : @[stripped];
+}
 static NSURL *Documents(void) { return [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject; }
 static BOOL Valid(NSURL *url, NSDictionary *entry) {
     return OrTTSValidSharedAsset(url,entry);
@@ -760,6 +843,67 @@ static void OrTTSPreprocessRecordedClonePcm(float *pcm, size_t *ioFrames, int32_
     self.stop.enabled=self.player.isPlaying;
 }
 - (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag { self.stop.enabled=NO; }
+static BOOL OrTTSIsNonEOSError(NSString *msg) {
+    if (![msg isKindOfClass:NSString.class]) return NO;
+    return [msg containsString:@"LC requires real EOS"]
+        || [msg containsString:@"LC refuses synthetic EOF"]
+        || [msg containsString:@"LoopStop/max_tokens"]
+        || [msg containsString:@"max_tokens/LoopStop"];
+}
+static int OrTTSSynthesizeChunkWithRecovery(Demo *self, ortts_engine *engine, NSString *piece, BOOL allowSplit, NSMutableData *combinedPCM, double *totalApiMs, int32_t *sampleRate, NSError *__autoreleasing *playbackErrorPtr, NSString *__autoreleasing *errMsgPtr) {
+    static const NSUInteger kPauseSamples = 2880;
+    static const uint64_t kSeeds[3] = {20261029, 20262038, 20263058};
+    NSUInteger seedCount = allowSplit ? 3 : 2;
+    int status = ORTTS_OK;
+    NSString *lastErr = nil;
+    for (NSUInteger s = 0; s < seedCount; s++) {
+        if (self.cancelled) return ORTTS_CANCELLED;
+        if (*playbackErrorPtr) return ORTTS_RUNTIME_ERROR;
+        ortts_audio *chunkAudio = NULL;
+        ortts_request r = {sizeof(r), piece.UTF8String, kSeeds[s], 513};
+        status = ortts_engine_synthesize(engine, &r, StreamPCM, (__bridge void *)self, &chunkAudio);
+        if (!status && !self.cancelled && !*playbackErrorPtr) {
+            ortts_metrics metrics; ortts_audio_metrics(chunkAudio, &metrics);
+            *totalApiMs += metrics.api_ms;
+            *sampleRate = ortts_audio_sample_rate(chunkAudio);
+            size_t chunkCount = ortts_audio_sample_count(chunkAudio);
+            const float *samples = ortts_audio_samples(chunkAudio);
+            if (samples && chunkCount) [combinedPCM appendBytes:samples length:chunkCount * sizeof(float)];
+            ortts_audio_free(chunkAudio);
+            return ORTTS_OK;
+        }
+        ortts_audio_free(chunkAudio);
+        if (self.cancelled) return ORTTS_CANCELLED;
+        if (*playbackErrorPtr) return ORTTS_RUNTIME_ERROR;
+        const char *rawErr = ortts_last_error();
+        lastErr = rawErr ? [NSString stringWithUTF8String:rawErr] : @"语音合成失败";
+        if (!OrTTSIsNonEOSError(lastErr)) {
+            if (errMsgPtr) *errMsgPtr = lastErr;
+            return status;
+        }
+    }
+    if (allowSplit && piece.length > 30) {
+        NSArray<NSString *> *subChunks = OrTTSSplitTextChunks(piece, MAX((NSUInteger)20, piece.length / 2));
+        if (subChunks.count >= 2) {
+            for (NSUInteger j = 0; j < subChunks.count; j++) {
+                if (j > 0) {
+                    NSMutableData *silence = [NSMutableData dataWithLength:kPauseSamples * sizeof(float)];
+                    [combinedPCM appendData:silence];
+                    StreamPCM((__bridge void *)self, silence.bytes, kPauseSamples, *sampleRate);
+                }
+                int subStatus = OrTTSSynthesizeChunkWithRecovery(self, engine, subChunks[j], NO, combinedPCM, totalApiMs, sampleRate, playbackErrorPtr, errMsgPtr);
+                if (subStatus) return subStatus;
+            }
+            return ORTTS_OK;
+        }
+    }
+    if (errMsgPtr) {
+        *errMsgPtr = OrTTSIsNonEOSError(lastErr)
+            ? OrTTSText(@"该句语音生成未正常结束（可能因句子过长或模型偶发重复），建议微调标点或拆短后重试。", @"Speech generation did not reach EOS cleanly. Try adjusting punctuation or shortening this sentence.")
+            : lastErr;
+    }
+    return status ?: ORTTS_RUNTIME_ERROR;
+}
 - (void)run {
     if (strcmp(ORTTS_APP_CPU_PROFILE,"arm64-i8mm")==0) {
         int supported=0; size_t size=sizeof(supported);
@@ -795,19 +939,30 @@ static void OrTTSPreprocessRecordedClonePcm(float *pcm, size_t *ioFrames, int32_
             self.stream.completion=^{ Demo *s=weakSelf; if (!s.busy) s.stop.enabled=NO; NSLog(@"OrTTS stream drained"); };
             self.status.text=@"正在流式合成播放…";
         });
-        ortts_request r={sizeof(r),text.UTF8String,20261029,513};
-        if (self.cancelled) status=ORTTS_CANCELLED;
-        else if (playbackError) status=ORTTS_RUNTIME_ERROR;
-        else status=ortts_engine_synthesize(engine,&r,StreamPCM,(__bridge void *)self,&audio);
-        NSString *message=playbackError ? playbackError.localizedDescription : status ? (status==ORTTS_CANCELLED ? @"合成已停止":[NSString stringWithUTF8String:ortts_last_error()]):nil;
+        NSArray<NSString *> *chunks=OrTTSSplitTextChunks(text,90);
+        NSMutableData *combinedPCM=[NSMutableData new];
+        double totalApiMs=0; int32_t sampleRate=24000;
+        static const NSUInteger kPauseSamples=2880;
+        NSString *errMsg=nil;
+        for (NSUInteger idx=0; idx<chunks.count; idx++) {
+            if (self.cancelled) { status=ORTTS_CANCELLED; break; }
+            if (idx>0) {
+                NSMutableData *silence=[NSMutableData dataWithLength:kPauseSamples*sizeof(float)];
+                [combinedPCM appendData:silence];
+                StreamPCM((__bridge void *)self,silence.bytes,kPauseSamples,sampleRate);
+            }
+            status=OrTTSSynthesizeChunkWithRecovery(self, engine, chunks[idx], YES, combinedPCM, &totalApiMs, &sampleRate, &playbackError, &errMsg);
+            if (status || self.cancelled || playbackError) break;
+        }
+        NSString *message=playbackError ? playbackError.localizedDescription : status ? (status==ORTTS_CANCELLED ? @"合成已停止":(errMsg ?: [NSString stringWithUTF8String:ortts_last_error()])):nil;
         if (!status && !self.cancelled) {
-            ortts_metrics metrics; ortts_audio_metrics(audio,&metrics);
-            AVAudioFormat *format=[[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:ortts_audio_sample_rate(audio) channels:1 interleaved:NO];
-            AVAudioPCMBuffer *buffer=[[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:(AVAudioFrameCount)ortts_audio_sample_count(audio)]; buffer.frameLength=buffer.frameCapacity;
-            memcpy(buffer.floatChannelData[0],ortts_audio_samples(audio),buffer.frameLength*sizeof(float));
+            AVAudioFormat *format=[[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:sampleRate channels:1 interleaved:NO];
+            AVAudioFrameCount totalFrames=(AVAudioFrameCount)(combinedPCM.length/sizeof(float));
+            AVAudioPCMBuffer *buffer=[[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:totalFrames]; buffer.frameLength=totalFrames;
+            if (totalFrames) memcpy(buffer.floatChannelData[0],combinedPCM.bytes,combinedPCM.length);
             NSError *error=nil; AVAudioFile *file=[[AVAudioFile alloc] initForWriting:[Documents() URLByAppendingPathComponent:@"ortts-output.caf"] settings:format.settings error:&error];
             if (!file || ![file writeFromBuffer:buffer error:&error]) message=error.localizedDescription ?: @"保存音频失败";
-            else { [NSUserDefaults.standardUserDefaults setObject:@"ortts-output.caf" forKey:@"ortts.lastTts"]; double seconds=buffer.frameLength/format.sampleRate; message=[NSString stringWithFormat:OrTTSText(@"完成 · 音频 %.2fs · 合成 %.2fs · RTF %.2f",@"Done · Audio %.2fs · Synth %.2fs · RTF %.2f"),seconds,metrics.api_ms/1000,seconds>0?metrics.api_ms/1000/seconds:0]; }
+            else { [NSUserDefaults.standardUserDefaults setObject:@"ortts-output.caf" forKey:@"ortts.lastTts"]; double seconds=buffer.frameLength/format.sampleRate; message=[NSString stringWithFormat:OrTTSText(@"完成 · 音频 %.2fs · 合成 %.2fs · RTF %.2f",@"Done · Audio %.2fs · Synth %.2fs · RTF %.2f"),seconds,totalApiMs/1000,seconds>0?totalApiMs/1000/seconds:0]; }
         }
         BOOL play=!status && !self.cancelled && ([message hasPrefix:@"完成"] || [message hasPrefix:@"Done"]);
         if (self.cancelled) message=@"合成已停止";

@@ -122,8 +122,9 @@ def main():
     plist_path = app / "Contents/Info.plist"
     with plist_path.open("rb") as f:
         plist = plistlib.load(f)
-    plist.update(LSMinimumSystemVersion="13.3", CFBundleShortVersionString="0.5.1", CFBundleVersion="2026120301",
-                 NSHighResolutionCapable=True)
+    plist.update(LSMinimumSystemVersion="13.3", CFBundleShortVersionString="0.5.2", CFBundleVersion="2026120302",
+                 NSHighResolutionCapable=True,
+                 NSMicrophoneUsageDescription="OrTTS 需要访问麦克风以录制参考音频用于本地音色克隆。")
     with plist_path.open("wb") as f:
         plistlib.dump(plist, f)
     # PyInstaller already collects @rpath dependencies into Contents/Frameworks/;

@@ -8,6 +8,21 @@ import sys
 import threading
 
 from desktop.models import Cancelled, PACKAGES
+from desktop.text_chunk import CHUNK_PAUSE_SAMPLES, split_text_chunks
+
+DEFAULT_SYNTH_SEEDS = (42, 42 + 1009, 42 + 2029)
+NON_EOS_ERROR_MARKERS = (
+    "LC requires real EOS",
+    "LC refuses synthetic EOF",
+    "LoopStop/max_tokens",
+    "max_tokens/LoopStop",
+)
+NON_EOS_USER_MESSAGE = "该句语音生成未正常结束（可能因句子过长或模型偶发重复），建议微调标点或拆短后重试。"
+
+
+def is_non_eos_error(exc_or_msg):
+    msg = str(exc_or_msg)
+    return any(marker in msg for marker in NON_EOS_ERROR_MARKERS)
 
 
 class Config(C.Structure):
@@ -221,13 +236,13 @@ class Engine:
             self.handle, self.key = handle, key
         self.loads += 1
 
-    def synthesize(self, text, cancel, max_tokens=513, pcm_sink=None):
+    def _synthesize_once(self, text, cancel, max_tokens=513, pcm_sink=None, seed=42):
         self._owner()
         if not self.handle or not text.strip() or not 1 <= max_tokens <= 513:
             raise ValueError("请先加载模型并输入文字")
         if cancel.is_set():
             raise Cancelled("已停止")
-        req = Request(C.sizeof(Request), text.encode("utf-8"), 42, max_tokens)
+        req = Request(C.sizeof(Request), text.encode("utf-8"), seed, max_tokens)
         result = C.c_void_p()
         callback_errors = []
 
@@ -263,6 +278,66 @@ class Engine:
         finally:
             if result:
                 self.lib.ortts_audio_free(result)
+
+    def _merge_chunks(self, items, synth_fn, cancel, pcm_sink=None):
+        pause_bytes = b"\x00" * (CHUNK_PAUSE_SAMPLES * C.sizeof(C.c_float))
+        pcm_parts, gen_times = [], []
+        total_api_ms, total_chunks, first_pcm_ms = 0.0, 0, -1.0
+        for idx, item in enumerate(items):
+            if cancel.is_set():
+                raise Cancelled("已停止")
+            if idx > 0:
+                pcm_parts.append(pause_bytes)
+                if pcm_sink is not None:
+                    pcm_sink(pause_bytes, 24000)
+            part = synth_fn(item)
+            pcm_parts.append(part.f32)
+            total_api_ms += part.api_ms
+            total_chunks += part.chunks
+            if idx == 0:
+                first_pcm_ms = part.first_pcm_ms
+            gen_times.append(part.generation_ms)
+        total_gen_ms = sum(gen_times) if all(g >= 0 for g in gen_times) else -1.0
+        return Audio(b"".join(pcm_parts), 24000, total_api_ms, first_pcm_ms, total_chunks, total_gen_ms)
+
+    def _synthesize_chunk_with_recovery(self, chunk, cancel, max_tokens=513, pcm_sink=None, allow_split=True):
+        seeds = DEFAULT_SYNTH_SEEDS if allow_split else DEFAULT_SYNTH_SEEDS[:2]
+        last_non_eos = None
+        for seed in seeds:
+            if cancel.is_set():
+                raise Cancelled("已停止")
+            try:
+                return self._synthesize_once(chunk, cancel, max_tokens=max_tokens, pcm_sink=pcm_sink, seed=seed)
+            except Exception as exc:
+                if cancel.is_set() or isinstance(exc, Cancelled) or not is_non_eos_error(exc):
+                    raise
+                last_non_eos = exc
+        if allow_split and len(chunk) > 30:
+            sub_chunks = split_text_chunks(chunk, max(20, len(chunk) // 2))
+            if len(sub_chunks) >= 2:
+                return self._merge_chunks(
+                    sub_chunks,
+                    lambda sub: self._synthesize_chunk_with_recovery(
+                        sub, cancel, max_tokens=max_tokens, pcm_sink=pcm_sink, allow_split=False
+                    ),
+                    cancel,
+                    pcm_sink=pcm_sink,
+                )
+        raise RuntimeError(NON_EOS_USER_MESSAGE) from last_non_eos
+
+    def synthesize(self, text, cancel, max_tokens=513, pcm_sink=None):
+        self._owner()
+        if not self.handle or not text.strip() or not 1 <= max_tokens <= 513:
+            raise ValueError("请先加载模型并输入文字")
+        chunks = split_text_chunks(text)
+        if len(chunks) <= 1:
+            return self._synthesize_chunk_with_recovery(chunks[0], cancel, max_tokens=max_tokens, pcm_sink=pcm_sink)
+        return self._merge_chunks(
+            chunks,
+            lambda chunk: self._synthesize_chunk_with_recovery(chunk, cancel, max_tokens=max_tokens, pcm_sink=pcm_sink),
+            cancel,
+            pcm_sink=pcm_sink,
+        )
 
     def speaker_dimension(self):
         self._owner()

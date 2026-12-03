@@ -274,9 +274,110 @@ import java.util.concurrent.atomic.AtomicBoolean;
   PlaybackTask operation=new PlaybackTask();activePlayback=operation;
   try(StreamingPlayer player=new StreamingPlayer(stream,t.codePointCount(0,t.length()))){operation.player=player;ui.post(()->{if(activePlayback==operation)stopPlaybackButton.setEnabled(true);});String ref=BuildConfig.DEBUG?getIntent().getStringExtra("qa_ref_path"):null;String refText=BuildConfig.DEBUG?getIntent().getStringExtra("qa_ref_text"):null;boolean icl=BuildConfig.DEBUG&&getIntent().getBooleanExtra("qa_icl",false);
    if(ref!=null&&!ref.isEmpty())ref=ModelManager.child(getFilesDir(),ref).getAbsolutePath();
-   String result=(ref!=null&&!ref.isEmpty())?NativeBridge.runReference(root.getAbsolutePath(),v,speakerArg,t,4,20261029L,stream,player,out.getAbsolutePath(),ModelManager.acousticIdentity(root),ref,refText==null?"":refText,icl):NativeBridge.run(root.getAbsolutePath(),v,speakerArg,t,4,20261029L,stream,player,out.getAbsolutePath(),ModelManager.acousticIdentity(root));report=new JSONObject(result);player.drain();if(operation.cancelled.get())throw new PlaybackCancelled();report.put("playback",player.metrics());
+   List<String> chunks=TextChunker.split(t,TextChunker.DEFAULT_MAX_CHARS);
+   report=(chunks.size()<=1)
+     ?runSingleChunkWithRecovery(root,v,speakerArg,chunks.isEmpty()?t:chunks.get(0),stream,player,out,operation,ref,refText,icl)
+     :synthesizeChunked(root,v,speakerArg,chunks,stream,player,out,operation,ref,refText,icl,true);
+   player.drain();if(operation.cancelled.get())throw new PlaybackCancelled();report.put("playback",player.metrics());
   }catch(Exception ex){if(operation.cancelled.get())throw new PlaybackCancelled();throw ex;}finally{operation.player=null;if(activePlayback==operation)activePlayback=null;ui.post(()->{if(activePlayback==null)stopPlaybackButton.setEnabled(false);});}
-  Files.write(new File(out,"report.json").toPath(),report.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));latest=new File(out,"sample.wav");getSharedPreferences("speech",MODE_PRIVATE).edit().putString("last_tts_audio",latest.getPath()).apply();message(String.format(Locale.ROOT,"合成完成 · %.2f 秒音频\n生成 RTF %.3f%s",report.getDouble("audio_s"),report.optDouble("generation_RTF",report.getDouble("RTF")),stream?String.format(Locale.ROOT," · 首块 %.0f ms",report.getDouble("first_pcm_ms")):""));if(!report.getString("EOS").equals("eos"))throw new IOException("生成未正常结束，结果已保留");
+  Files.write(new File(out,"report.json").toPath(),report.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));latest=new File(out,"sample.wav");getSharedPreferences("speech",MODE_PRIVATE).edit().putString("last_tts_audio",latest.getPath()).apply();message(String.format(Locale.ROOT,"合成完成 · %.2f 秒音频\n生成 RTF %.3f%s",report.getDouble("audio_s"),report.optDouble("generation_RTF",report.getDouble("RTF")),stream?String.format(Locale.ROOT," · 首块 %.0f ms",report.getDouble("first_pcm_ms")):""));if(!report.getString("EOS").equals("eos"))throw new IOException(NON_EOS_USER_MESSAGE);
+ }
+ private static final long[] RECOVERY_SEEDS={20261029L,20262038L,20263058L};
+ private static final String NON_EOS_USER_MESSAGE="该句语音生成未正常结束（可能因句子过长或模型偶发重复），建议微调标点或拆短后重试。";
+ private static boolean isNonEosError(String msg){
+  if(msg==null)return false;
+  return msg.contains("LC requires real EOS")||msg.contains("LC refuses synthetic EOF")||msg.contains("LoopStop/max_tokens")||msg.contains("max_tokens/LoopStop");
+ }
+ private String callNativeRun(File root,String variantName,String speakerArg,String piece,long seed,boolean stream,StreamingPlayer player,File targetDir,String acousticId,String ref,String refText,boolean icl)throws Exception{
+  return (ref!=null&&!ref.isEmpty())
+    ?NativeBridge.runReference(root.getAbsolutePath(),variantName,speakerArg,piece,4,seed,stream,player,targetDir.getAbsolutePath(),acousticId,ref,refText==null?"":refText,icl)
+    :NativeBridge.run(root.getAbsolutePath(),variantName,speakerArg,piece,4,seed,stream,player,targetDir.getAbsolutePath(),acousticId);
+ }
+ private JSONObject runSingleChunkWithRecovery(File root,String variantName,String speakerArg,String piece,boolean stream,StreamingPlayer player,File out,PlaybackTask operation,String ref,String refText,boolean icl)throws Exception{
+  String acousticId=ModelManager.acousticIdentity(root);
+  Exception lastNonEos=null;
+  for(long seed:RECOVERY_SEEDS){
+   if(operation.cancelled.get())throw new PlaybackCancelled();
+   try{
+    JSONObject part=new JSONObject(callNativeRun(root,variantName,speakerArg,piece,seed,stream,player,out,acousticId,ref,refText,icl));
+    if("eos".equals(part.optString("EOS")))return part;
+    lastNonEos=new IOException(NON_EOS_USER_MESSAGE);
+   }catch(Exception ex){
+    if(operation.cancelled.get()||!isNonEosError(ex.getMessage()))throw ex;
+    lastNonEos=ex;
+   }
+  }
+  if(piece.length()>30){
+   List<String> sub=TextChunker.split(piece,Math.max(20,piece.length()/2));
+   if(sub.size()>=2)return synthesizeChunked(root,variantName,speakerArg,sub,stream,player,out,operation,ref,refText,icl,false);
+  }
+  throw lastNonEos instanceof IOException?(IOException)lastNonEos:new IOException(NON_EOS_USER_MESSAGE,lastNonEos);
+ }
+ private JSONObject synthesizeChunked(File root,String variantName,String speakerArg,List<String> chunks,boolean stream,StreamingPlayer player,File out,PlaybackTask operation,String ref,String refText,boolean icl,boolean allowSubSplit)throws Exception{
+  ByteArrayOutputStream pcmOut=new ByteArrayOutputStream();
+  byte[] silencePcm16=new byte[TextChunker.CHUNK_PAUSE_SAMPLES*2];
+  float[] silenceFloat=new float[TextChunker.CHUNK_PAUSE_SAMPLES];
+  double audioS=0.0,apiMs=0.0,genMs=0.0,firstPcmMs=-1.0;
+  long totalSamples=0L;int totalChunks=0;boolean allEos=true;
+  JSONObject lastReport=new JSONObject();
+  String acousticId=ModelManager.acousticIdentity(root);
+  List<File> chunkDirs=new ArrayList<>();
+  int seedLimit=allowSubSplit?RECOVERY_SEEDS.length:2;
+  int nextDirIndex=0;
+  try{
+   for(int idx=0;idx<chunks.size();idx++){
+    if(operation.cancelled.get())throw new PlaybackCancelled();
+    if(idx>0){
+     pcmOut.write(silencePcm16);
+     totalSamples+=TextChunker.CHUNK_PAUSE_SAMPLES;
+     audioS+=(double)TextChunker.CHUNK_PAUSE_SAMPLES/24000.0;
+     if(stream)player.onPcm(silenceFloat,24000);
+    }
+    String piece=chunks.get(idx);
+    JSONObject resolvedPart=null;File resolvedDir=null;Exception lastNonEos=null;
+    for(int s=0;s<seedLimit;s++){
+     if(operation.cancelled.get())throw new PlaybackCancelled();
+     File chunkDir=new File(out,"chunk-"+(nextDirIndex++));chunkDir.mkdirs();chunkDirs.add(chunkDir);
+     try{
+      JSONObject part=new JSONObject(callNativeRun(root,variantName,speakerArg,piece,RECOVERY_SEEDS[s],stream,player,chunkDir,acousticId,ref,refText,icl));
+      if("eos".equals(part.optString("EOS"))){resolvedPart=part;resolvedDir=chunkDir;break;}
+      lastNonEos=new IOException(NON_EOS_USER_MESSAGE);
+     }catch(Exception ex){
+      if(operation.cancelled.get()||!isNonEosError(ex.getMessage()))throw ex;
+      lastNonEos=ex;
+     }
+    }
+    if(resolvedPart==null&&allowSubSplit&&piece.length()>30){
+     List<String> sub=TextChunker.split(piece,Math.max(20,piece.length()/2));
+     if(sub.size()>=2){
+      JSONObject subMerged=synthesizeChunked(root,variantName,speakerArg,sub,stream,player,new File(out,"sub-"+idx),operation,ref,refText,icl,false);
+      File subDir=new File(out,"sub-"+idx);chunkDirs.add(subDir);
+      resolvedPart=subMerged;resolvedDir=subDir;
+     }
+    }
+    if(resolvedPart==null)throw new IOException(NON_EOS_USER_MESSAGE,lastNonEos);
+    lastReport=resolvedPart;
+    allEos=allEos&&"eos".equals(resolvedPart.optString("EOS"));
+    audioS+=resolvedPart.optDouble("audio_s",0.0);
+    apiMs+=resolvedPart.optDouble("api_ms",0.0);
+    genMs+=resolvedPart.optDouble("generation_ms",0.0);
+    totalChunks+=resolvedPart.optInt("chunks",0);
+    totalSamples+=resolvedPart.optLong("samples",0L);
+    if(idx==0)firstPcmMs=resolvedPart.optDouble("first_pcm_ms",-1.0);
+    byte[] wavBytes=Files.readAllBytes(new File(resolvedDir,"sample.wav").toPath());
+    if(wavBytes.length>44)pcmOut.write(wavBytes,44,wavBytes.length-44);
+   }
+   out.mkdirs();
+   byte[] raw=pcmOut.toByteArray();
+   ByteBuffer hdr=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+   hdr.put(new byte[]{'R','I','F','F'}).putInt(36+raw.length).put(new byte[]{'W','A','V','E','f','m','t',' '}).putInt(16).putShort((short)1).putShort((short)1).putInt(24000).putInt(48000).putShort((short)2).putShort((short)16).put(new byte[]{'d','a','t','a'}).putInt(raw.length);
+   try(FileOutputStream fos=new FileOutputStream(new File(out,"sample.wav"))){fos.write(hdr.array());fos.write(raw);}
+   JSONObject merged=new JSONObject(lastReport.toString());
+   merged.put("audio_s",audioS).put("api_ms",apiMs).put("generation_ms",genMs).put("RTF",audioS>0?apiMs/1000.0/audioS:0.0).put("generation_RTF",audioS>0?genMs/1000.0/audioS:0.0).put("first_pcm_ms",stream?firstPcmMs:JSONObject.NULL).put("chunks",totalChunks).put("samples",totalSamples).put("EOS",allEos?"eos":"UNKNOWN_OR_NON_EOS").put("chunk_count",chunks.size());
+   return merged;
+  }finally{
+   for(File dir:chunkDirs)deleteDirRecursive(dir);
+  }
  }
  private void handleTest(Intent i){if(!BuildConfig.DEBUG||!i.getBooleanExtra("qa",false))return;String id=i.getStringExtra("qa_id");if(id==null||!id.matches("[a-zA-Z0-9_-]{1,80}"))return;String action=i.getStringExtra("qa_action");submit(()->{
    if(i.hasExtra("qa_cpu_module"))NativeBridge.cpuModuleForQA(i.getStringExtra("qa_cpu_module"));

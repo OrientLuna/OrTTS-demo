@@ -19,6 +19,7 @@ if __package__ in (None, ""):
 
 from desktop.audio import Player
 from desktop.clone_preprocess import preprocess_wav_inplace
+from desktop.recorder import record_wav
 from desktop.models import ALT_MANIFEST_SHA256, APP_VERSION, available_packages, LOCAL_ONLY_PACKAGES, P3_ONLY_PACKAGES, P5_ONLY_PACKAGES, PACKAGES, VOICE_NAMES
 from desktop.engine import supports_four_round
 from desktop.worker import Worker
@@ -467,31 +468,7 @@ class App:
         def capture():
             err = None
             try:
-                try:
-                    import sounddevice as sd
-                    rec_rate = 48000
-                    try:
-                        frames = int(rec_rate * 6.0)
-                        buf = sd.rec(frames, samplerate=rec_rate, channels=1, dtype="int16")
-                        sd.wait()
-                    except Exception:
-                        rec_rate = 24000
-                        frames = int(rec_rate * 6.0)
-                        buf = sd.rec(frames, samplerate=rec_rate, channels=1, dtype="int16")
-                        sd.wait()
-                    with wave.open(str(tmp_wav), "wb") as wf:
-                        wf.setnchannels(1)
-                        wf.setsampwidth(2)
-                        wf.setframerate(rec_rate)
-                        wf.writeframes(buf.tobytes())
-                except Exception as sd_exc:
-                    if shutil.which("ffmpeg"):
-                        cmd = ["ffmpeg", "-y", "-f", "avfoundation" if sys.platform == "darwin" else "alsa", "-i", ":0" if sys.platform == "darwin" else "default", "-t", "6", "-ac", "1", "-ar", "48000", str(tmp_wav)]
-                        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                        if proc.returncode != 0 or not tmp_wav.is_file():
-                            raise RuntimeError(self.tr("麦克风录音失败，请检查系统麦克风权限。", "Microphone recording failed; check OS permissions.")) from sd_exc
-                    else:
-                        raise RuntimeError(self.tr(f"录音失败：{sd_exc}", f"Recording failed: {sd_exc}")) from sd_exc
+                record_wav(tmp_wav, duration_s=6.0)
                 preprocess_wav_inplace(tmp_wav)
             except Exception as exc:
                 tmp_wav.unlink(missing_ok=True)

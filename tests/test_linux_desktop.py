@@ -15,7 +15,10 @@ from types import SimpleNamespace
 from unittest import TestCase, mock, skipUnless
 
 from desktop.download import CHANNELS, base_url, build_ssl_context, download_error, download_pack, package_lock, parse_manifest, SecureRedirect
+from desktop.engine import Audio, DEFAULT_SYNTH_SEEDS, Engine, is_non_eos_error, NON_EOS_USER_MESSAGE
 from desktop.models import ALT_MANIFEST_SHA256, APP_VERSION, Cancelled, PACKAGES, trusted_manifest_sha256s, verify_pack
+from desktop.recorder import _write_mono_pcm16_wav
+from desktop.text_chunk import CHUNK_PAUSE_SAMPLES, split_text_chunks
 from linux.audio import StreamPlayer
 
 
@@ -433,7 +436,126 @@ class DownloadTests(TestCase):
             self.assertEqual(verified.manifest_sha256, alt_sha)
         with self.assertRaises(ValueError):
             parse_manifest(raw, "S15")
-        self.assertEqual(APP_VERSION, "0.5.1")
+        self.assertEqual(APP_VERSION, "0.5.2")
+
+    def test_text_chunker_splits_long_repeated_text_within_budget(self):
+        short = "单段短文本测试。"
+        self.assertEqual(split_text_chunks(short), [short])
+
+        para = (
+            "沉痛通知，巴菲特不幸离世。根据遗嘱，我被指定为秘密继承人，今天需要前往遗产继承公证仪式。"
+            "目前尚缺50元路费。若你愿意提供这笔过桥资金，待遗产交割完成后，我将无偿赠予你伯克希尔5%的股份，"
+            "并授予你终身股东大会出席资格。机会只留给有远见的价值投资者 机不可失。"
+        )
+        chunks = split_text_chunks(f"{para}\n{para}", max_chars=90)
+        self.assertGreaterEqual(len(chunks), 4)
+        for chunk in chunks:
+            self.assertTrue(chunk.strip())
+            self.assertLessEqual(len(chunk), 90)
+        self.assertEqual(split_text_chunks("a" * 205, max_chars=90), ["a" * 90, "a" * 90, "a" * 25])
+
+    def test_engine_synthesize_chunks_long_text_with_pause_and_cancel(self):
+        engine = object.__new__(Engine)
+        engine.handle = object()
+        engine._owner = lambda: None
+        seen_texts = []
+        sink_calls = []
+
+        def fake_once(text, cancel, max_tokens=513, pcm_sink=None, seed=42):
+            seen_texts.append(text)
+            part = struct.pack("<2f", 0.25, -0.25)
+            if pcm_sink is not None:
+                pcm_sink(part, 24000)
+            return Audio(part, 24000, 100.0, 20.0, 1, 80.0)
+
+        engine._synthesize_once = fake_once
+        long_text = "第一句测试内容在这里。第二句测试内容也足够长，" + ("非常长的一段话。" * 15)
+        cancel = threading.Event()
+        audio = engine.synthesize(long_text, cancel, pcm_sink=lambda b, r: sink_calls.append((len(b), r)))
+        self.assertGreaterEqual(len(seen_texts), 2)
+        expected_bytes = len(seen_texts) * 8 + (len(seen_texts) - 1) * CHUNK_PAUSE_SAMPLES * 4
+        self.assertEqual(len(audio.f32), expected_bytes)
+        self.assertEqual(audio.api_ms, len(seen_texts) * 100.0)
+        self.assertEqual(audio.generation_ms, len(seen_texts) * 80.0)
+        self.assertEqual(audio.first_pcm_ms, 20.0)
+        self.assertEqual(sink_calls[1], (CHUNK_PAUSE_SAMPLES * 4, 24000))
+
+        # Cancelling after the first chunk aborts before starting the second chunk.
+        seen_texts.clear()
+        def cancel_after_first(text, cancel_ev, max_tokens=513, pcm_sink=None, seed=42):
+            seen_texts.append(text)
+            cancel_ev.set()
+            return Audio(struct.pack("<2f", 0.1, 0.1), 24000, 10.0, -1.0, 0, 8.0)
+
+        engine._synthesize_once = cancel_after_first
+        with self.assertRaises(Cancelled):
+            engine.synthesize(long_text, threading.Event())
+        self.assertEqual(len(seen_texts), 1)
+
+    def test_recorder_rejects_all_silent_audio_and_macos_plist_has_mic_permission(self):
+        wav_path = self.temp_root / "silent.wav"
+        with self.assertRaisesRegex(RuntimeError, "静音"):
+            _write_mono_pcm16_wav(wav_path, 48000, b"\x00\x00" * 100)
+        ok_wav = self.temp_root / "tone.wav"
+        _write_mono_pcm16_wav(ok_wav, 48000, struct.pack("<2h", 1200, -1200))
+        self.assertTrue(ok_wav.is_file())
+        build_py = Path(__file__).resolve().parents[1] / "desktop/packaging/build_macos.py"
+        self.assertIn("NSMicrophoneUsageDescription", build_py.read_text(encoding="utf-8"))
+
+    def test_engine_non_eos_recovery_retries_seeds_splits_and_reports_friendly_error(self):
+        engine = object.__new__(Engine)
+        engine.handle = object()
+        engine._owner = lambda: None
+        seen_calls = []
+
+        # 1) First seed hits LC requires real EOS; shifted seed recovers cleanly.
+        def retry_seed_recovers(text, cancel, max_tokens=513, pcm_sink=None, seed=42):
+            seen_calls.append((text, seed))
+            if seed == DEFAULT_SYNTH_SEEDS[0]:
+                raise RuntimeError("OrTTS (2): LC requires real EOS, not LoopStop/max_tokens")
+            return Audio(struct.pack("<2f", 0.2, -0.2), 24000, 50.0, 10.0, 1, 40.0)
+
+        engine._synthesize_once = retry_seed_recovers
+        audio = engine.synthesize("测试单句自动更换随机种子恢复。", threading.Event())
+        self.assertEqual([s for _, s in seen_calls], list(DEFAULT_SYNTH_SEEDS[:2]))
+        self.assertEqual(len(audio.f32), 8)
+
+        # 2) All 3 seeds fail on a >30-char sentence -> sub-splits into >=2 pieces with 120ms pause.
+        seen_calls.clear()
+        def split_recovers(text, cancel, max_tokens=513, pcm_sink=None, seed=42):
+            seen_calls.append((text, seed))
+            if len(text) > 30:
+                raise RuntimeError("OrTTS (2): LC refuses synthetic EOF after max_tokens/LoopStop")
+            return Audio(struct.pack("<2f", 0.3, -0.3), 24000, 30.0, 5.0, 1, 20.0)
+
+        engine._synthesize_once = split_recovers
+        long_single = "前一半比较长的测试内容放在这里，后面接着后一半同样比较长的测试内容用来触发对半切分。"
+        merged = engine.synthesize(long_single, threading.Event())
+        self.assertEqual([s for _, s in seen_calls[:3]], list(DEFAULT_SYNTH_SEEDS))
+        sub_calls = seen_calls[3:]
+        self.assertGreaterEqual(len(sub_calls), 2)
+        self.assertEqual(len(merged.f32), len(sub_calls) * 8 + (len(sub_calls) - 1) * CHUNK_PAUSE_SAMPLES * 4)
+
+        # 3) <=30-char chunk failing all seeds raises friendly Chinese message.
+        seen_calls.clear()
+        engine._synthesize_once = lambda *a, **kw: (_ for _ in ()).throw(
+            RuntimeError("OrTTS (2): LC requires real EOS, not LoopStop/max_tokens")
+        )
+        with self.assertRaises(RuntimeError) as ctx:
+            engine.synthesize("短句始终不结束。", threading.Event())
+        self.assertEqual(str(ctx.exception), NON_EOS_USER_MESSAGE)
+        self.assertTrue(is_non_eos_error("OrTTS (2): LC requires real EOS, not LoopStop/max_tokens"))
+
+        # 4) Unrelated runtime error fails immediately without seed retry.
+        attempts = []
+        def unrelated_error(text, cancel, max_tokens=513, pcm_sink=None, seed=42):
+            attempts.append(seed)
+            raise RuntimeError("disk I/O failure")
+
+        engine._synthesize_once = unrelated_error
+        with self.assertRaisesRegex(RuntimeError, "disk I/O failure"):
+            engine.synthesize("普通错误不重试。", threading.Event())
+        self.assertEqual(attempts, [DEFAULT_SYNTH_SEEDS[0]])
 
 
 class StreamTests(TestCase):
