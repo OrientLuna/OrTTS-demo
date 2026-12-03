@@ -11,9 +11,10 @@ import struct
 import threading
 import time
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase, mock, skipUnless
 
-from desktop.download import download_error, download_pack, package_lock, parse_manifest, SecureRedirect
+from desktop.download import build_ssl_context, download_error, download_pack, package_lock, parse_manifest, SecureRedirect
 from desktop.models import Cancelled, PACKAGES
 from linux.audio import StreamPlayer
 
@@ -377,6 +378,17 @@ class DownloadTests(TestCase):
                 self.assertIn("取消", app.status.get())
             finally:
                 release.set()
+
+    def test_build_ssl_context_falls_back_to_system_ca_when_openssl_dir_missing(self):
+        fake_paths = SimpleNamespace(cafile="/nonexistent/miniforge3/ssl/cert.pem", capath=None)
+        def fake_is_file(path_obj):
+            return str(path_obj) == "/etc/ssl/cert.pem"
+        with mock.patch("desktop.download.sys.platform", "darwin"), \
+                mock.patch("desktop.download.ssl.get_default_verify_paths", return_value=fake_paths), \
+                mock.patch.object(Path, "is_file", fake_is_file), \
+                mock.patch("desktop.download.ssl.create_default_context", return_value="TLS_CTX") as create_ctx:
+            self.assertEqual(build_ssl_context(), "TLS_CTX")
+            create_ctx.assert_called_once_with(cafile="/etc/ssl/cert.pem")
 
 
 class StreamTests(TestCase):

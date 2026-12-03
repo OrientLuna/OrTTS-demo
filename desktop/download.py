@@ -6,12 +6,13 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import ssl
 import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from desktop.models import Cancelled, PACKAGES, safe_path, sha256_file, verify_pack
 
@@ -62,13 +63,38 @@ class SecureRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def build_ssl_context():
+    """Create a verified TLS context even in PyInstaller/Conda bundles whose compiled OPENSSLDIR is absent."""
+    if sys.platform == "win32":
+        return ssl.create_default_context()
+    paths = ssl.get_default_verify_paths()
+    if (paths.cafile and Path(paths.cafile).is_file()) or (paths.capath and Path(paths.capath).is_dir()):
+        return ssl.create_default_context()
+    for candidate in (
+        "/etc/ssl/cert.pem",
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+    ):
+        if Path(candidate).is_file():
+            return ssl.create_default_context(cafile=candidate)
+    try:
+        import certifi
+        cafile = certifi.where()
+        if cafile and Path(cafile).is_file():
+            return ssl.create_default_context(cafile=cafile)
+    except Exception:
+        pass
+    return ssl.create_default_context()
+
+
 def open_https(url, offset=0):
     if not valid_https(url):
         raise ValueError("下载地址需要无凭据 HTTPS")
     headers = {"Accept-Encoding": "identity"}
     if offset:
         headers["Range"] = f"bytes={offset}-"
-    response = build_opener(SecureRedirect()).open(Request(url, headers=headers), timeout=20)
+    response = build_opener(HTTPSHandler(context=build_ssl_context()), SecureRedirect()).open(Request(url, headers=headers), timeout=20)
     if not valid_https(response.geturl()):
         response.close()
         raise ValueError("拒绝不安全的下载重定向")

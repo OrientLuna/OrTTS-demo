@@ -43,7 +43,7 @@ cd /path/to/OrTTS-Linux && ./ortts
 
 ## 使用提示
 
-1. 默认选择 **0.6B Q4 / P3**，可在线下载或导入本地完整模型目录；下载中断后选择同一目录可断点续传。
+1. 默认选择 **0.6B · 均衡版 S15 (v0.5)**，可在线下载或导入本地完整模型目录；下载中断后选择同一目录可断点续传。
 2. 音频设备异常时，可通过 `--audio-device DEVICE` 指定 ALSA 设备（`--audio-device null` 可用于无声环境验证）。
 3. 四轮 `P3` 模型可直接在「OrTTS 合成」中选择本地模型目录（`ortts-engine` 默认内置四轮 P3 与 LiquidCodec 支持）。
 4. 用户设置与输出音频默认保存在 `~/.local/share/ortts-desktop/`，也可用 `--state-dir PATH` 自定义。
