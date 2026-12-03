@@ -284,7 +284,7 @@ jobs:
 
   build-macos:
     needs: resolve
-    runs-on: macos-14
+    runs-on: macos-latest
     environment: release
     steps:
       - uses: actions/checkout@v4

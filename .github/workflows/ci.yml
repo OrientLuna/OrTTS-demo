@@ -44,7 +44,7 @@ jobs:
           gradle --no-daemon -p android :app:compileDebugJavaWithJavac
 
   ios-objc-syntax:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Syntax-check iOS Demo Objective-C controller

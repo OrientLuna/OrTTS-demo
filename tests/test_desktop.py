@@ -86,7 +86,10 @@ class ModelTests(TestCase):
     def test_changed_model_invalidates_cache(self):
         self.trust_manifest()
         pack = verify_pack(self.root, "Q4")
-        (self.root / "native/model.gguf").write_bytes(b"MODEL")
+        target = self.root / "native/model.gguf"
+        before = target.stat()
+        target.write_bytes(b"MODEL")
+        os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
         self.assertFalse(pack.unchanged())
 
     def test_changed_manifest_invalidates_cache(self):
