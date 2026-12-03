@@ -372,16 +372,16 @@ jobs:
             security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
             DEV_ID_HASH="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/Developer ID Application/{print $2; exit}')"
             [ -n "$DEV_ID_HASH" ]
-            python -c '
-            import pathlib, subprocess, sys
-            app, ident, ent, kc = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
-            for p in sorted(app.rglob("*"), key=lambda item: len(item.parts), reverse=True):
-                if not p.is_file() or p.is_symlink() or p == app / "Contents/MacOS/OrTTS":
-                    continue
-                if p.open("rb").read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
-                    subprocess.run(["codesign", "--force", "--keychain", kc, "--sign", ident, "--options", "runtime", "--timestamp", str(p)], check=True)
-            subprocess.run(["codesign", "--force", "--keychain", kc, "--sign", ident, "--options", "runtime", "--timestamp", "--entitlements", ent, str(app)], check=True)
-            ' "$APP" "$DEV_ID_HASH" "desktop/packaging/entitlements-macos.plist" "$KEYCHAIN"
+            python - "$APP" "$DEV_ID_HASH" "desktop/packaging/entitlements-macos.plist" "$KEYCHAIN" <<'PY'
+          import pathlib, subprocess, sys
+          app, ident, ent, kc = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+          for p in sorted(app.rglob("*"), key=lambda item: len(item.parts), reverse=True):
+              if not p.is_file() or p.is_symlink() or p == app / "Contents/MacOS/OrTTS":
+                  continue
+              if p.open("rb").read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+                  subprocess.run(["codesign", "--force", "--keychain", kc, "--sign", ident, "--options", "runtime", "--timestamp", str(p)], check=True)
+          subprocess.run(["codesign", "--force", "--keychain", kc, "--sign", ident, "--options", "runtime", "--timestamp", "--entitlements", ent, str(app)], check=True)
+          PY
             codesign --verify --deep --strict "$APP"
             rm -f "$OUT_DMG" "${OUT_DMG}.json"
             python desktop/packaging/build_dmg.py --app "$APP" --out "$OUT_DMG"
