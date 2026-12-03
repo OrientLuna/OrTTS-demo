@@ -345,6 +345,9 @@ jobs:
         env:
           DEV_ID_P12_B64: ${{ secrets.APPLE_DEV_ID_P12_B64 }}
           DEV_ID_P12_PASS: ${{ secrets.APPLE_DEV_ID_P12_PASS }}
+          NOTARY_API_KEY_B64: ${{ secrets.APPLE_NOTARY_API_KEY_B64 }}
+          NOTARY_API_KEY_ID: ${{ secrets.APPLE_NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.APPLE_NOTARY_API_ISSUER_ID }}
           NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
           NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
           NOTARY_PASS: ${{ secrets.APPLE_NOTARY_APP_PASSWORD }}
@@ -358,7 +361,8 @@ jobs:
             KEYCHAIN="/tmp/ortts-signing.keychain-db"
             KC_PASS="$(openssl rand -hex 16)"
             P12_FILE="$(mktemp /tmp/ortts-devid.XXXXXX.p12)"
-            trap 'security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true; rm -f "$P12_FILE"' EXIT
+            NOTARY_KEY_FILE=""
+            trap 'security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true; rm -f "$P12_FILE" "${NOTARY_KEY_FILE:-}"' EXIT
             printf '%s' "$DEV_ID_P12_B64" | base64 --decode > "$P12_FILE"
             security create-keychain -p "$KC_PASS" "$KEYCHAIN"
             security set-keychain-settings -lut 21600 "$KEYCHAIN"
@@ -383,7 +387,21 @@ jobs:
             python desktop/packaging/build_dmg.py --app "$APP" --out "$OUT_DMG"
             rm -f "${OUT_DMG}.json"
             codesign --force --keychain "$KEYCHAIN" --sign "$DEV_ID_HASH" --timestamp "$OUT_DMG"
-            if [ -n "$NOTARY_APPLE_ID" ] && [ -n "$NOTARY_TEAM_ID" ] && [ -n "$NOTARY_PASS" ]; then
+            if [ -n "$NOTARY_API_KEY_B64" ] && [ -n "$NOTARY_API_KEY_ID" ] && [ -n "$NOTARY_API_ISSUER_ID" ]; then
+              echo "Notarizing DMG with App Store Connect API Key (.p8)..."
+              NOTARY_KEY_FILE="$(mktemp /tmp/ortts-notary-key.XXXXXX.p8)"
+              printf '%s' "$NOTARY_API_KEY_B64" | base64 --decode > "$NOTARY_KEY_FILE"
+              chmod 600 "$NOTARY_KEY_FILE"
+              xcrun notarytool submit "$OUT_DMG" \
+                --key "$NOTARY_KEY_FILE" \
+                --key-id "$NOTARY_API_KEY_ID" \
+                --issuer "$NOTARY_API_ISSUER_ID" \
+                --wait
+              xcrun stapler staple "$OUT_DMG"
+              xcrun stapler validate "$OUT_DMG"
+              spctl --assess --type open --context context:primary-signature -v "$OUT_DMG"
+            elif [ -n "$NOTARY_APPLE_ID" ] && [ -n "$NOTARY_TEAM_ID" ] && [ -n "$NOTARY_PASS" ]; then
+              echo "Notarizing DMG with Apple ID app-specific password..."
               xcrun notarytool submit "$OUT_DMG" \
                 --apple-id "$NOTARY_APPLE_ID" \
                 --team-id "$NOTARY_TEAM_ID" \

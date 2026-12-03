@@ -38,9 +38,12 @@ flowchart LR
 | `ANDROID_KEYSTORE_PASSWORD` | Android `.p12` 密码 | 对应 `local/private-signing/keystore.pass` 内容 |
 | `APPLE_DEV_ID_P12_B64` | macOS `Developer ID Application` 证书（`.p12` Base64） | 从钥匙串导出带私钥 `.p12` 后 `base64 -i devid.p12 \| tr -d '\n'` |
 | `APPLE_DEV_ID_P12_PASS` | 导出 `.p12` 时设置的密码 | — |
-| `APPLE_NOTARY_APPLE_ID` | Apple 公证账号 | `<your-apple-id>` |
-| `APPLE_NOTARY_TEAM_ID` | Apple Developer Team ID | `<your-team-id>` |
-| `APPLE_NOTARY_APP_PASSWORD` | Apple ID App-Specific Password（专用密码） | 苹果开发者账户安全页生成 |
+| `APPLE_NOTARY_API_KEY_B64` | **推荐** Apple 公证 API Key（Developer 职能 `.p8` Base64） | `base64 -i AuthKey_<KEY_ID>.p8 \| tr -d '\r\n'` |
+| `APPLE_NOTARY_API_KEY_ID` | **推荐** App Store Connect API Key ID（10 位） | 与 `AuthKey_<KEY_ID>.p8` 文件名一致 |
+| `APPLE_NOTARY_API_ISSUER_ID` | **推荐** App Store Connect Issuer ID（UUID） | App Store Connect 密钥页顶部 |
+| `APPLE_NOTARY_APPLE_ID` | *备选* Apple ID 邮箱（仅未配置 `.p8` 时回退使用） | `<your-apple-id>` |
+| `APPLE_NOTARY_TEAM_ID` | *备选* Apple Developer Team ID | `<your-team-id>` |
+| `APPLE_NOTARY_APP_PASSWORD` | *备选* Apple ID App 专用密码 | 苹果开发者账户安全页生成 |
 
 > 说明：公开日常 CI [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 不使用任何 Secret，任何 PR 与 `main` 推送都会自动执行；而 [`.github/workflows/release-demo.yml`](../.github/workflows/release-demo.yml) 不监听 `pull_request` / `pull_request_target`，外部 PR 无法触及上述凭证。
 
