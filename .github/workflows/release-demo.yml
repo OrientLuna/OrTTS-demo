@@ -286,26 +286,42 @@ jobs:
     needs: resolve
     runs-on: macos-latest
     environment: release
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.resolve.outputs.demo_ref }}
-      - uses: conda-incubator/setup-miniconda@v3
-        with:
-          python-version: '3.12'
-          miniforge-version: latest
-          auto-activate-base: true
-      - name: Install Python packaging deps & Ninja
-        shell: bash -l {0}
+      - name: Install Miniforge (Python 3.12 + Tk), PyInstaller & Ninja
         run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/Miniforge3.sh \
+            https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-MacOSX-arm64.sh
+          bash /tmp/Miniforge3.sh -b -p "$HOME/miniforge3"
+          rm -f /tmp/Miniforge3.sh
+          export PATH="$HOME/miniforge3/bin:$PATH"
+          echo "$HOME/miniforge3/bin" >> "$GITHUB_PATH"
+          mamba install -y "python=3.12.*" tk libffi libzlib bzip2 xz openssl libexpat
+          python -c '
+          import json, pathlib, sys
+          wanted = {"python", "tk", "libffi", "libzlib", "bzip2", "xz", "openssl", "libexpat"}
+          found = {}
+          for p in (pathlib.Path(sys.base_prefix) / "conda-meta").glob("*.json"):
+              r = json.loads(p.read_text())
+              if r["name"] in wanted:
+                  src = pathlib.Path(r["link"]["source"]) / "info/licenses"
+                  assert src.is_dir(), f"Missing licenses for {r[\"name\"]}: {src}"
+                  found[r["name"]] = r["version"]
+          assert set(found) == wanted, f"Missing packages: {wanted - set(found)}"
+          print("Conda host licenses OK:", found)
+          '
           command -v ninja >/dev/null || brew install ninja
           pip install -r desktop/packaging/requirements-macos.txt
       - name: Download prebuilt macOS engine & prepare build dir
-        shell: bash -l {0}
         env:
           GH_TOKEN: ${{ secrets.ENGINE_RELEASE_READ_TOKEN }}
         run: |
           set -euo pipefail
+          export PATH="$HOME/miniforge3/bin:$PATH"
           TAG="${{ needs.resolve.outputs.engine_tag }}"
           mkdir -p engine-dl engine-prefix release-out
           gh release download "$TAG" --repo OrientLuna/OrTTS-engine \
@@ -325,7 +341,6 @@ jobs:
             --engine-build build/pc-engine-macos \
             --dist-dir dist/macos-arm64
       - name: Sign, package DMG & notarize
-        shell: bash -l {0}
         env:
           DEV_ID_P12_B64: ${{ secrets.APPLE_DEV_ID_P12_B64 }}
           DEV_ID_P12_PASS: ${{ secrets.APPLE_DEV_ID_P12_PASS }}
@@ -335,6 +350,7 @@ jobs:
           REQ_SIGN: ${{ needs.resolve.outputs.require_signing }}
         run: |
           set -euo pipefail
+          export PATH="$HOME/miniforge3/bin:$PATH"
           APP="dist/macos-arm64/OrTTS.app"
           OUT_DMG="release-out/OrTTS-macos-arm64.dmg"
           if [ -n "$DEV_ID_P12_B64" ] && [ -n "$DEV_ID_P12_PASS" ]; then
