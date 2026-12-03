@@ -97,7 +97,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
   TextView section=new TextView(this);section.setText(UiLang.tr(this,"OrTTS语音合成\n选择模型和声音，即可离线朗读","OrTTS Synthesis\nChoose a model and voice for offline playback"));section.setTextSize(18);box.addView(section);loadCatalog();String[] modelNames=new String[catalog.length()];for(int n=0;n<modelNames.length;n++)modelNames[n]=OwnModelCatalog.title(catalog.optJSONObject(n),en);model=select(modelNames);model.setSelection(Math.max(0,Math.min(getPreferences(0).getInt("model_index",defaultModelIndex()),modelNames.length-1)));variant=select(new String[]{"P3","P5"});voice=select(new String[]{"female","female_2","male","male_2"});
   LinearLayout cloneRow=new LinearLayout(this);cloneRow.setOrientation(LinearLayout.HORIZONTAL);
   Button importCloneBtn=new Button(this);importCloneBtn.setText(UiLang.tr(this,"导入音频克隆","Import Audio"));importCloneBtn.setTextSize(12);importCloneBtn.setOnClickListener(v->{if(!busy.get())confirmCloneConsent(()->ui.post(()->{Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("audio/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(intent,101);}));});
-  Button recordCloneBtn=new Button(this);recordCloneBtn.setText(UiLang.tr(this,"录音4秒克隆","Record 4s"));recordCloneBtn.setTextSize(12);recordCloneBtn.setOnClickListener(v->{if(!busy.get())confirmCloneConsent(this::startRecordClone);});
+  Button recordCloneBtn=new Button(this);recordCloneBtn.setText(UiLang.tr(this,"录音6秒克隆","Record 6s"));recordCloneBtn.setTextSize(12);recordCloneBtn.setOnClickListener(v->{if(!busy.get())confirmCloneConsent(this::startRecordClone);});
   exportVoiceButton=new Button(this);exportVoiceButton.setText(UiLang.tr(this,"导出 .f32","Export .f32"));exportVoiceButton.setTextSize(12);exportVoiceButton.setEnabled(hasClonedVoice());exportVoiceButton.setOnClickListener(v->{if(!busy.get()&&hasClonedVoice()){Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"custom_voice.f32");startActivityForResult(intent,102);}});
   LinearLayout.LayoutParams cw=new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f);
   cloneRow.addView(importCloneBtn,cw);cloneRow.addView(recordCloneBtn,cw);cloneRow.addView(exportVoiceButton,cw);box.addView(cloneRow);
@@ -185,17 +185,36 @@ import java.util.concurrent.atomic.AtomicBoolean;
   }
   submit(()->{
    File root=ensureModelReadyForClone();
-   int rate=24000;int totalSamples=rate*4;
-   int minBuf=AudioRecord.getMinBufferSize(rate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
-   AudioRecord rec=new AudioRecord(MediaRecorder.AudioSource.MIC,rate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(minBuf,rate/2));
-   if(rec.getState()!=AudioRecord.STATE_INITIALIZED){rec.release();throw new IOException(UiLang.tr(this,"无法初始化麦克风录音","Cannot initialize microphone"));}
+   AudioManager am=(AudioManager)getSystemService(Context.AUDIO_SERVICE);
+   boolean hasUnprocessed=am!=null&&"true".equalsIgnoreCase(am.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED));
+   int[] sources=hasUnprocessed?new int[]{MediaRecorder.AudioSource.UNPROCESSED,MediaRecorder.AudioSource.MIC}:new int[]{MediaRecorder.AudioSource.MIC};
+   int[] rates=new int[]{48000,24000};
+   AudioRecord rec=null;int rate=24000;
+   for(int src:sources){
+    for(int candidateRate:rates){
+     int minBuf=AudioRecord.getMinBufferSize(candidateRate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
+     if(minBuf<=0)continue;
+     AudioRecord candidate=null;
+     try{
+      candidate=new AudioRecord(src,candidateRate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(minBuf,candidateRate/2));
+      if(candidate.getState()==AudioRecord.STATE_INITIALIZED){rec=candidate;rate=candidateRate;break;}
+      candidate.release();
+     }catch(Exception ignored){
+      if(candidate!=null)try{candidate.release();}catch(Exception ignored2){}
+     }
+    }
+    if(rec!=null)break;
+   }
+   if(rec==null)throw new IOException(UiLang.tr(this,"无法初始化麦克风录音","Cannot initialize microphone"));
+   int totalSamples=rate*6;
    short[] sbuf=new short[totalSamples];int offset=0;
-   message(UiLang.tr(this,"正在录音 4 秒，请自然朗读…","Recording 4s, speak naturally…"));
+   message(UiLang.tr(this,"正在录音 6 秒，请自然朗读…","Recording 6s, speak naturally…"));
    rec.startRecording();
    try{
     while(offset<totalSamples){int n=rec.read(sbuf,offset,Math.min(4096,totalSamples-offset));if(n<0)throw new IOException("AudioRecord read error "+n);offset+=n;}
    }finally{try{rec.stop();}catch(Exception ignored){}rec.release();}
    float[] pcm=new float[offset];for(int i=0;i<offset;i++)pcm[i]=sbuf[i]/32768.0f;
+   pcm=CloneAudioPreprocessor.preprocess(pcm,rate);
    message(UiLang.tr(this,"录音完成，正在提取音色特征…","Recording finished, extracting voice embedding…"));
    File outF32=clonedVoiceFile();
    NativeBridge.cloneSpeakerPcm(root.getAbsolutePath(),pcm,rate,1,4,outF32.getAbsolutePath());

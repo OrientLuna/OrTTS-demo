@@ -247,7 +247,7 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
     UILabel*modeHint=[UILabel new];modeHint.text=OrTTSText(@"轻量版 P3：加装小预测器；标准版 P5：原生预测器。主模型共用。",@"Light P3 uses a compact predictor; Std P5 uses the native predictor.");modeHint.numberOfLines=0;modeHint.textColor=UIColor.secondaryLabelColor;modeHint.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     self.voice=[[UISegmentedControl alloc] initWithItems:@[OrTTSText(@"女声",@"Female"),OrTTSText(@"男声",@"Male")]]; self.voice.selectedSegmentIndex=0;
     self.cloneImportButton=[self button:OrTTSText(@"导入音频克隆",@"Import Audio") action:@selector(startCloneImport)];
-    self.cloneRecordButton=[self button:OrTTSText(@"录音4秒克隆",@"Record 4s") action:@selector(startCloneRecord)];
+    self.cloneRecordButton=[self button:OrTTSText(@"录音6秒克隆",@"Record 6s") action:@selector(startCloneRecord)];
     self.exportVoiceButton=[self button:OrTTSText(@"导出 .f32",@"Export .f32") action:@selector(exportClonedVoice)];
     UIStackView *cloneRow=[[UIStackView alloc] initWithArrangedSubviews:@[self.cloneImportButton,self.cloneRecordButton,self.exportVoiceButton]]; cloneRow.spacing=6; cloneRow.distribution=UIStackViewDistributionFillEqually;
     self.channelButton=OrTTSDownloadChannelButton(self);OrTTSStyleSecondaryButton(self.channelButton,nil);[self.channelButton.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;
@@ -450,37 +450,160 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
         }];
     }];
 }
+static int OrTTSCmpFloatAsc(const void *a, const void *b) {
+    float fa = *(const float *)a;
+    float fb = *(const float *)b;
+    return (fa > fb) - (fa < fb);
+}
+static void OrTTSPreprocessRecordedClonePcm(float *pcm, size_t *ioFrames, int32_t sampleRate) {
+    if (!pcm || !ioFrames || *ioFrames == 0 || sampleRate <= 0) return;
+    size_t n = *ioFrames;
+    double sum = 0.0;
+    for (size_t i = 0; i < n; i++) {
+        float v = isfinite(pcm[i]) ? pcm[i] : 0.0f;
+        pcm[i] = v;
+        sum += v;
+    }
+    float mean = (float)(sum / (double)n);
+    for (size_t i = 0; i < n; i++) pcm[i] -= mean;
+
+    size_t frameLen = (size_t)MAX(1, (sampleRate * 20) / 1000);
+    size_t hopLen = (size_t)MAX(1, (sampleRate * 10) / 1000);
+    size_t startSample = 0;
+    size_t endSample = n;
+    if (n > frameLen) {
+        size_t numFrames = 1 + (n - frameLen) / hopLen;
+        float *rmsFrames = (float *)malloc(numFrames * sizeof(float));
+        float *sorted = (float *)malloc(numFrames * sizeof(float));
+        if (rmsFrames && sorted) {
+            for (size_t f = 0; f < numFrames; f++) {
+                size_t s = f * hopLen;
+                double e = 0.0;
+                for (size_t k = 0; k < frameLen; k++) {
+                    float v = pcm[s + k];
+                    e += (double)v * (double)v;
+                }
+                rmsFrames[f] = sqrtf((float)(e / (double)frameLen));
+            }
+            memcpy(sorted, rmsFrames, numFrames * sizeof(float));
+            qsort(sorted, numFrames, sizeof(float), OrTTSCmpFloatAsc);
+            float p10 = sorted[MIN(numFrames - 1, (size_t)(0.10f * (float)(numFrames - 1)))];
+            float p95 = sorted[MIN(numFrames - 1, (size_t)(0.95f * (float)(numFrames - 1)))];
+            if (p95 > 1e-4f) {
+                float rawThr = fmaxf(0.15f * p95, 2.5f * p10);
+                float thr = fmaxf(0.0005f, fminf(0.45f * p95, rawThr));
+                ssize_t first = -1, last = -1;
+                for (size_t f = 0; f < numFrames; f++) {
+                    if (rmsFrames[f] >= thr) {
+                        if (first < 0) first = (ssize_t)f;
+                        last = (ssize_t)f;
+                    }
+                }
+                if (first >= 0 && last >= first) {
+                    size_t margin = (size_t)(sampleRate * 150) / 1000;
+                    size_t candStart = ((size_t)first * hopLen > margin) ? ((size_t)first * hopLen - margin) : 0;
+                    size_t candEnd = MIN(n, (size_t)last * hopLen + frameLen + margin);
+                    if (candEnd > candStart && (candEnd - candStart) >= (size_t)sampleRate) {
+                        startSample = candStart;
+                        endSample = candEnd;
+                    }
+                }
+            }
+        }
+        free(rmsFrames);
+        free(sorted);
+    }
+
+    size_t maxSamples = (size_t)sampleRate * 8;
+    if (maxSamples > 0 && endSample - startSample > maxSamples) {
+        double winEnergy = 0.0;
+        for (size_t i = startSample; i < startSample + maxSamples; i++) {
+            double v = pcm[i];
+            winEnergy += v * v;
+        }
+        double bestEnergy = winEnergy;
+        size_t bestStart = startSample;
+        for (size_t i = startSample + maxSamples; i < endSample; i++) {
+            double add = pcm[i];
+            double rem = pcm[i - maxSamples];
+            winEnergy += add * add - rem * rem;
+            if (winEnergy > bestEnergy) {
+                bestEnergy = winEnergy;
+                bestStart = i - maxSamples + 1;
+            }
+        }
+        startSample = bestStart;
+        endSample = bestStart + maxSamples;
+    }
+
+    size_t outLen = endSample - startSample;
+    if (startSample > 0 && outLen > 0) {
+        memmove(pcm, pcm + startSample, outLen * sizeof(float));
+    }
+    *ioFrames = outLen;
+    if (outLen == 0) return;
+
+    double sq = 0.0;
+    float peak = 0.0f;
+    for (size_t i = 0; i < outLen; i++) {
+        float v = pcm[i];
+        sq += (double)v * (double)v;
+        float av = fabsf(v);
+        if (av > peak) peak = av;
+    }
+    float rms = sqrtf((float)(sq / (double)outLen));
+    if (rms > 1e-5f && peak > 1e-5f) {
+        float maxSafeGain = fminf(10.0f, 0.89f / peak);
+        float gain = fmaxf(0.25f, fminf(0.08f / rms, maxSafeGain));
+        for (size_t i = 0; i < outLen; i++) {
+            float v = pcm[i] * gain;
+            if (v > 0.98f) v = 0.98f;
+            else if (v < -0.98f) v = -0.98f;
+            pcm[i] = v;
+        }
+    }
+}
 - (void)beginRecordingCloneReference {
     NSError *err = nil;
     [self.player stop];
     [self.stream stop];
-    [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayAndRecord
-                                          mode:AVAudioSessionModeDefault
-                                       options:AVAudioSessionCategoryOptionDefaultToSpeaker
-                                         error:&err];
-    [AVAudioSession.sharedInstance setActive:YES error:&err];
+    AVAudioSession *session = AVAudioSession.sharedInstance;
+    if (![session setCategory:AVAudioSessionCategoryPlayAndRecord
+                         mode:AVAudioSessionModeMeasurement
+                      options:AVAudioSessionCategoryOptionDefaultToSpeaker
+                        error:&err]) {
+        err = nil;
+        [session setCategory:AVAudioSessionCategoryPlayAndRecord
+                        mode:AVAudioSessionModeDefault
+                     options:AVAudioSessionCategoryOptionDefaultToSpeaker
+                       error:&err];
+    }
+    [session setPreferredSampleRate:48000.0 error:nil];
+    [session setActive:YES error:&err];
     NSURL *tmpWav = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"ortts-clone-rec.wav"]];
     [NSFileManager.defaultManager removeItemAtURL:tmpWav error:nil];
     NSDictionary *settings = @{
         AVFormatIDKey: @(kAudioFormatLinearPCM),
-        AVSampleRateKey: @(24000),
+        AVSampleRateKey: @(48000),
         AVNumberOfChannelsKey: @(1),
         AVLinearPCMBitDepthKey: @(16),
         AVLinearPCMIsFloatKey: @NO,
         AVLinearPCMIsBigEndianKey: @NO,
+        AVEncoderAudioQualityKey: @(AVAudioQualityMax),
     };
     AVAudioRecorder *rec = [[AVAudioRecorder alloc] initWithURL:tmpWav settings:settings error:&err];
     if (!rec || ![rec prepareToRecord]) {
+        [session setMode:AVAudioSessionModeDefault error:nil];
         self.status.text = err.localizedDescription ?: OrTTSText(@"无法初始化录音器", @"Failed to initialize recorder");
         return;
     }
     self.cancelled = NO;
     self.cloneRecordURL = tmpWav;
     self.cloneRecorder = rec;
-    self.cloneRecordSecondsLeft = 4;
+    self.cloneRecordSecondsLeft = 6;
     [self setWorking:YES];
-    self.status.text = OrTTSText(@"正在录音 4 秒，请自然朗读…", @"Recording 4s, please speak naturally…");
-    [rec recordForDuration:4.0];
+    self.status.text = OrTTSText(@"正在录音 6 秒，请自然朗读…", @"Recording 6s, please speak naturally…");
+    [rec recordForDuration:6.0];
     rec.delegate = self;
     __weak Demo *weakSelf = self;
     self.cloneRecordTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
@@ -493,6 +616,7 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
 - (void)audioRecorderDidFinishRecording:(AVAudioRecorder *)recorder successfully:(BOOL)flag {
     [self.cloneRecordTimer invalidate];
     self.cloneRecordTimer = nil;
+    [AVAudioSession.sharedInstance setMode:AVAudioSessionModeDefault error:nil];
     NSURL *wavURL = self.cloneRecordURL;
     self.cloneRecorder = nil;
     self.cloneRecordURL = nil;
@@ -502,7 +626,7 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
         return;
     }
     [self message:OrTTSText(@"录音完成，正在提取参考音色特征…", @"Recording done, extracting voice embedding…")];
-    [self runVoiceCloneFromAudioURL:wavURL removeSourceAfter:YES];
+    [self runVoiceCloneFromAudioURL:wavURL removeSourceAfter:YES preprocessMic:YES];
 }
 - (void)exportClonedVoice {
     if (self.busy || !self.hasClonedVoice) return;
@@ -511,7 +635,7 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
     picker.delegate = self;
     [self presentViewController:picker animated:YES completion:nil];
 }
-- (void)runVoiceCloneFromAudioURL:(NSURL *)audioURL removeSourceAfter:(BOOL)removeSource {
+- (void)runVoiceCloneFromAudioURL:(NSURL *)audioURL removeSourceAfter:(BOOL)removeSource preprocessMic:(BOOL)preprocessMic {
     NSString *variant = [self selectedVariant];
     NSArray *voices = self.ownModel[@"voices"];
     NSString *baseVoice = voices.count ? voices.firstObject : @"female";
@@ -556,9 +680,12 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
                 for (AVAudioChannelCount c = 0; c < outCh; c++) dst[i * outCh + c] = planes[c][i];
             }
         }
-        const float *pcmData = dst;
         int32_t sampleRate = (int32_t)llround(srcFmt.sampleRate);
         int32_t channels = (int32_t)outCh;
+        if (preprocessMic && channels == 1) {
+            OrTTSPreprocessRecordedClonePcm(dst, &frames, sampleRate);
+        }
+        const float *pcmData = dst;
         NSURL *customDir = [Documents() URLByAppendingPathComponent:@"custom-voices"];
         [NSFileManager.defaultManager createDirectoryAtURL:customDir withIntermediateDirectories:YES attributes:nil error:&err];
         NSURL *outURL = [self clonedVoiceURL];
@@ -589,7 +716,7 @@ static void OrTTSStyleSecondaryButton(UIButton *b, UIColor *tint) {
         [self setWorking:YES];
         self.cancelled = NO;
         [self message:OrTTSText(@"正在解析参考音频并提取音色…", @"Decoding reference audio & cloning voice…")];
-        [self runVoiceCloneFromAudioURL:source removeSourceAfter:YES];
+        [self runVoiceCloneFromAudioURL:source removeSourceAfter:YES preprocessMic:NO];
         return;
     }
     BOOL access=[source startAccessingSecurityScopedResource]; [self setWorking:YES]; self.cancelled=NO;NSString*variant=[self selectedVariant];

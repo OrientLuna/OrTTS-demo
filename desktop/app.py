@@ -18,6 +18,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from desktop.audio import Player
+from desktop.clone_preprocess import preprocess_wav_inplace
 from desktop.models import available_packages, LOCAL_ONLY_PACKAGES, P3_ONLY_PACKAGES, P5_ONLY_PACKAGES, PACKAGES, VOICE_NAMES
 from desktop.engine import supports_four_round
 from desktop.worker import Worker
@@ -170,7 +171,7 @@ class App:
         self.clone_label.pack(side="left", padx=(0, 10))
         self.import_clone_button = ttk.Button(clone_row, text=self.tr("导入参考音频克隆…", "Import Audio to Clone…"), command=self.import_clone_audio)
         self.import_clone_button.pack(side="left", padx=(0, 8))
-        self.record_clone_button = ttk.Button(clone_row, text=self.tr("录音 4 秒克隆", "Record 4s to Clone"), command=self.record_clone_audio)
+        self.record_clone_button = ttk.Button(clone_row, text=self.tr("录音 6 秒克隆", "Record 6s to Clone"), command=self.record_clone_audio)
         self.record_clone_button.pack(side="left", padx=(0, 8))
         self.export_voice_button = ttk.Button(clone_row, text=self.tr("导出音色 .f32…", "Export .f32…"), command=self.export_cloned_voice)
         self.export_voice_button.pack(side="left")
@@ -247,7 +248,7 @@ class App:
         self.release_button.configure(text=self.tr("释放模型", "Unload Model"))
         self.clone_label.configure(text=self.tr("音色克隆", "Voice Clone"))
         self.import_clone_button.configure(text=self.tr("导入参考音频克隆…", "Import Audio to Clone…"))
-        self.record_clone_button.configure(text=self.tr("录音 4 秒克隆", "Record 4s to Clone"))
+        self.record_clone_button.configure(text=self.tr("录音 6 秒克隆", "Record 6s to Clone"))
         self.export_voice_button.configure(text=self.tr("导出音色 .f32…", "Export .f32…"))
         self._refresh_voice_choices()
         self.input_title_label.configure(text=self.tr("合成文本", "Input Text"))
@@ -460,7 +461,7 @@ class App:
         self.player.stop()
         self.recording = True
         self._buttons()
-        self.status.set(self.tr("正在录音 4 秒，请用自然语速朗读…", "Recording 4 seconds, speak naturally…"))
+        self.status.set(self.tr("正在录音 6 秒，请用自然语速朗读…", "Recording 6 seconds, speak naturally…"))
         variant, threads, base_voice = self.variant.get(), int(self.threads.get()), self.pack.voices[0]
 
         def capture():
@@ -468,22 +469,30 @@ class App:
             try:
                 try:
                     import sounddevice as sd
-                    frames = int(24000 * 4.0)
-                    buf = sd.rec(frames, samplerate=24000, channels=1, dtype="int16")
-                    sd.wait()
+                    rec_rate = 48000
+                    try:
+                        frames = int(rec_rate * 6.0)
+                        buf = sd.rec(frames, samplerate=rec_rate, channels=1, dtype="int16")
+                        sd.wait()
+                    except Exception:
+                        rec_rate = 24000
+                        frames = int(rec_rate * 6.0)
+                        buf = sd.rec(frames, samplerate=rec_rate, channels=1, dtype="int16")
+                        sd.wait()
                     with wave.open(str(tmp_wav), "wb") as wf:
                         wf.setnchannels(1)
                         wf.setsampwidth(2)
-                        wf.setframerate(24000)
+                        wf.setframerate(rec_rate)
                         wf.writeframes(buf.tobytes())
                 except Exception as sd_exc:
                     if shutil.which("ffmpeg"):
-                        cmd = ["ffmpeg", "-y", "-f", "avfoundation" if sys.platform == "darwin" else "alsa", "-i", ":0" if sys.platform == "darwin" else "default", "-t", "4", "-ac", "1", "-ar", "24000", str(tmp_wav)]
+                        cmd = ["ffmpeg", "-y", "-f", "avfoundation" if sys.platform == "darwin" else "alsa", "-i", ":0" if sys.platform == "darwin" else "default", "-t", "6", "-ac", "1", "-ar", "48000", str(tmp_wav)]
                         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                         if proc.returncode != 0 or not tmp_wav.is_file():
                             raise RuntimeError(self.tr("麦克风录音失败，请检查系统麦克风权限。", "Microphone recording failed; check OS permissions.")) from sd_exc
                     else:
                         raise RuntimeError(self.tr(f"录音失败：{sd_exc}", f"Recording failed: {sd_exc}")) from sd_exc
+                preprocess_wav_inplace(tmp_wav)
             except Exception as exc:
                 tmp_wav.unlink(missing_ok=True)
                 err = str(exc)
