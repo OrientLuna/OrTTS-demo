@@ -44,7 +44,13 @@ local.properties
 *.framework/
 
 /AGENTS.md
-/benchmarks/cpu-reference-20261029.json
+# Internal raw benchmarks, development/research notes, and brand design drafts
+/benchmarks/
+/docs/development/
+/docs/research/
+/docs/APPLE_PTQ_HANDOFF.md
+/docs/ASR_044_CANDIDATE.md
+/assets/brand/proposals/
 
 # PyInstaller output from local release builds
 /OrTTS-*.spec

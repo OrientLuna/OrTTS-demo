@@ -81,7 +81,7 @@
 - [构建与开发环境](docs/BUILD.md)
 - [桌面端说明（macOS / Linux）](desktop/README.md) · [Linux 专属说明](linux/README.md) · [Windows 桌面版](windows/README.md)
 - [Apple（iOS / macOS CLI）说明](apple/README.md) · [多模型 Demo 使用指南](docs/MOBILE_SPEECH_DEMO.md)
-- [C ABI 集成](runtime/README.md) · [Rust SDK](runtime/rust/README.md) · [多模型语音 SDK](runtime/SPEECH.md) · [SDK 增量实现记录](docs/development/sdk-incremental-requirements-2026-11-27.md)
+- [C ABI 集成](runtime/README.md) · [Rust SDK](runtime/rust/README.md) · [多模型语音 SDK](runtime/SPEECH.md) · [双仓库 CI/CD 接力发布](docs/CI_CD_RELAY.md)
 - [模型准备](docs/MODEL_ASSETS.md) · [CPU 构建档位](docs/CPU_PROFILES.md) · [完整文档索引](docs/README.md)
 
 ## 致谢与许可
