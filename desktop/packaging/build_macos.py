@@ -122,7 +122,7 @@ def main():
     plist_path = app / "Contents/Info.plist"
     with plist_path.open("rb") as f:
         plist = plistlib.load(f)
-    plist.update(LSMinimumSystemVersion="13.3", CFBundleShortVersionString="0.5.0", CFBundleVersion="2026120101",
+    plist.update(LSMinimumSystemVersion="13.3", CFBundleShortVersionString="0.5.1", CFBundleVersion="2026120301",
                  NSHighResolutionCapable=True)
     with plist_path.open("wb") as f:
         plistlib.dump(plist, f)

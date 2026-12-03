@@ -455,7 +455,6 @@ jobs:
       - build-macos
       - fetch-ios-engine
     runs-on: ubuntu-22.04
-    environment: release
     permissions:
       contents: write
     steps:
