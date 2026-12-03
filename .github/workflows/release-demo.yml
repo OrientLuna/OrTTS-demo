@@ -307,10 +307,11 @@ jobs:
           found = {}
           for p in (pathlib.Path(sys.base_prefix) / "conda-meta").glob("*.json"):
               r = json.loads(p.read_text())
-              if r["name"] in wanted:
+              name = r["name"]
+              if name in wanted:
                   src = pathlib.Path(r["link"]["source"]) / "info/licenses"
-                  assert src.is_dir(), f"Missing licenses for {r[\"name\"]}: {src}"
-                  found[r["name"]] = r["version"]
+                  assert src.is_dir(), f"Missing licenses for {name}: {src}"
+                  found[name] = r["version"]
           assert set(found) == wanted, f"Missing packages: {wanted - set(found)}"
           print("Conda host licenses OK:", found)
           '
