@@ -44,7 +44,7 @@ speaker-vector inputs. Weights are not bundled in the APK or committed.
 No change to existing eSpeak GPL obligations or a claim of zero legal risk is
 made by this addition. Existing audio.cpp/ggml/SentencePiece notices are retained.
 
-The model catalog is a compatibility/verification example, not a cleared distribution bundle. See [license and expansion review](docs/development/speech-license-and-expansion-2026-11-07.md). Model weights, preset embeddings, source recordings and phonemizer dictionaries retain their own terms.
+The model catalog is a compatibility/verification example, not a cleared distribution bundle. Model weights, preset embeddings, source recordings and phonemizer dictionaries retain their own terms.
 
 - Kokoro and Kitten model cards identify Apache-2.0; Moonshine streaming tiny identifies MIT. Keep the relevant model notices as well as these runtime notices.
 - Pocket TTS model weights identify CC-BY-4.0; voice origins require separate attribution. The sampled alba/anna/george origins are documented separately in the catalog; not every Pocket voice is permissively licensed.

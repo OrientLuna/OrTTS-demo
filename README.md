@@ -80,11 +80,11 @@
 
 - [构建与开发环境](docs/BUILD.md)
 - [桌面端说明（macOS / Linux）](desktop/README.md) · [Linux 专属说明](linux/README.md) · [Windows 桌面版](windows/README.md)
-- [Apple（iOS / macOS CLI）说明](apple/README.md) · [多模型 Demo 使用指南](docs/MOBILE_SPEECH_DEMO.md)
+- [Apple（iOS / macOS CLI）说明](apple/README.md)
 - [C ABI 集成](runtime/README.md) · [Rust SDK](runtime/rust/README.md) · [多模型语音 SDK](runtime/SPEECH.md) · [双仓库 CI/CD 接力发布](docs/CI_CD_RELAY.md)
 - [模型准备](docs/MODEL_ASSETS.md) · [CPU 构建档位](docs/CPU_PROFILES.md) · [完整文档索引](docs/README.md)
 
 ## 致谢与许可
 
-扩展 Demo（`v0.4.x` / 第三方多模型构建）随附 eSpeak NG G2P，组件归属与开源许可详见 [NOTICE.md](NOTICE.md) 与 [手机 G2P 与发行](docs/MOBILE_G2P.md)。
+扩展 Demo（`v0.4.x` / 第三方多模型构建）随附 eSpeak NG G2P，组件归属与开源许可详见 [NOTICE.md](NOTICE.md)。
 `v0.5.0` 核心推理基于独立 `ortts-engine` 与 [ggml](https://github.com/ggml-org/ggml)，第三方语音后端与历史一体化运行时基于 [audio.cpp](https://github.com/0xShug0/audio.cpp) 与 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)，感谢 Qwen3-TTS、Liquid AI、speech.cpp 与 Vocos 等开源项目。

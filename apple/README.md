@@ -8,7 +8,7 @@ iOS 提供原生 UIKit 三标签页 App，支持本地语音合成、流式边�
 2. **其他语音合成**：支持 Kokoro、Kitten、Piper、PocketTTS。
 3. **语音识别**：支持 SenseVoice、Moonshine，以及启用 Sherpa 时的 Paraformer 实验档；支持麦克风录音、导入音频文件及直接识别上次合成结果。
 
-下载支持自动、Hugging Face、HF Mirror 与 ModelScope 通道，通道设置在各标签页间共享。更多操作见[多模型 Demo 指南](../docs/MOBILE_SPEECH_DEMO.md)。
+下载支持自动、Hugging Face、HF Mirror 与 ModelScope 通道，通道设置在各标签页间共享。
 
 ## 构建与安装
 

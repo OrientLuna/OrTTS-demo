@@ -80,11 +80,11 @@ Preset voices (`Female 1` / `Female 2` / `Male 1` / `Male 2`) ship inside each m
 
 - [Build & Dev Setup](docs/BUILD.md)
 - [Desktop Guide (macOS / Linux)](desktop/README.md) · [Linux Guide](linux/README.md) · [Windows Guide](windows/README_EN.md)
-- [Apple (iOS / macOS CLI) Guide](apple/README.md) · [Mobile Speech Demo](docs/MOBILE_SPEECH_DEMO.md)
+- [Apple (iOS / macOS CLI) Guide](apple/README.md)
 - [C ABI Integration](runtime/README.md) · [Rust SDK](runtime/rust/README.md) · [Speech SDK](runtime/SPEECH.md) · [Two-Repo CI/CD Relay](docs/CI_CD_RELAY.md)
 - [Model Assets](docs/MODEL_ASSETS.md) · [CPU Profiles](docs/CPU_PROFILES.md) · [Full Docs Index](docs/README.md)
 
 ## Acknowledgements & License
 
-Extended demos (`v0.4.x` / third-party speech builds) bundle eSpeak NG G2P; see [NOTICE.md](NOTICE.md) and [Mobile G2P & Distribution](docs/MOBILE_G2P.md) for component attributions and licenses.
+Extended demos (`v0.4.x` / third-party speech builds) bundle eSpeak NG G2P; see [NOTICE.md](NOTICE.md) for component attributions and licenses.
 `v0.5.0` core inference runs on standalone `ortts-engine` and [ggml](https://github.com/ggml-org/ggml), while third-party speech backends and legacy unified builds are based on [audio.cpp](https://github.com/0xShug0/audio.cpp) and [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), with gratitude to Qwen3-TTS, Liquid AI, speech.cpp, Vocos, and the wider open-source community.
